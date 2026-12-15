@@ -117,6 +117,32 @@ At ink review, read the image independently before comparing continuity.handling
 
 ### Whole-body trace
 
-Set `trace_required: true` on a scene beat for a lift, carry, acrobatic move or foreshortened overlap. Multiple tracked holders also trigger it automatically. Run `tools/prop_views.py "$ed" "$panel" --skeleton` with Blender Python. Inspect the color-coded skeleton and alternate views alongside the lit pose. Check neck, spine, shoulders, hips, knees and feet before following the hands. Use camera depth in skeleton.json to resolve overlap. Rigs use the studio bone convention. A series may supply additional projected figures through staging.extra_chains. For a passive figure with no rig check the set mesh as well.
+**Director, before staging.** Specify who bears weight and which bodies must remain still. Use the incoming beat in the scene plan. A camera change alone never moves the skeleton. A held pose can refer across cutaways to an earlier shot on the same set.
 
-Write the pose read in `handling.skeleton` and name any natural occlusion. The blind reader must first use only the actual ink and record `support_read` with status `clear` or `uncertain` and evidence. The staging reviewer separately traces the finished bodies, compares the ink to the reference and supplies a fresh `handling.skeleton`. An unclear support goes back for inspection. Never infer a successful drawing from the Blender projection.
+```json
+{
+  "hold_from": {"Mara": "P001"},
+  "support": {
+    "Mara": {"mode": "both"},
+    "Jon": {"mode": "airborne", "reason": "Mid-leap over the gap before landing."}
+  }
+}
+```
+
+The default expects either foot planted. Use `left`, `right` or `both` for a specific plant, from the performer’s perspective. For `airborne` or `supported` give a reason identifying the action or actual support, such as a bench, wall or another person. This changes only the foot test. Inspect the substitute contact and the load through the supporting body. Use `hold_from` for individual actors. An existing whole-shot `hold` compares the cast with the preceding panel. A locked camera alone allows acting.
+
+**Blender, at stage.** Each humanoid gets a color-coded camera projection, depth coordinates, world joints, sole probes and two alternate views in the private edition under `Studies/Handling`. To refresh a study for an existing pose run the following with the Blender interpreter.
+
+```sh
+"$blender_python" tools/prop_views.py "$ed" "$panel" --skeleton
+```
+
+For additional set figures supply `staging.extra_chains` and set `trace_required` on the beat when there is no standard biped. Inspect passive figures and nonhuman rigs against their own geometry. Keep their body and contact checks in the visual review.
+
+**Script Supervisor, at rough.** Read `brief.pose_check` before approving the proof. Missing or stale evidence requires a new study. For each actor follow the head and neck through the spine and pelvis. Trace both shoulders, elbows, wrists and hands, then both hips, knees, ankles and feet. Check the load, balance and negative space in the shot and side views. Verify hidden joints using depth in `skeleton.json`. A naturally concealed digit or joint can stay concealed. Check the whole body even in a tight crop.
+
+- Fill `handling.skeleton` for the overall action and `handling.poses` by actor. Compare each shared performer on consecutive shots of the same set in `handling.comparisons`, keyed by source panel then actor. Check changes of facing, planted feet, supports and whether the action actually explains the motion.
+- Treat each flag as an instruction to inspect and retest. Correct faults in the rig, restage and repeat rough. A broken declared hold requires reblocking. If the story calls for movement, correct the plan and repeat review.
+- For a demonstrated false alarm, record the exact current angle image path from `brief.prop_views` in `handling.exceptions[flag].view` and a distinct visible explanation in `evidence`. If the view cannot establish clearance, get a closer angle with `--focus` or restage. Never waive an uncertain contact. Changing a study or compared source invalidates the rough.
+
+**Independent readers, at ink.** The blind reader first uses only the actual ink and records `support_read` with status `clear` or `uncertain` and evidence. The staging reviewer separately traces the finished bodies, compares them to the reference and adjacent drawings, and supplies fresh `handling.skeleton` and `handling.poses` observations. Recheck rough exceptions at phone and full size. Route ambiguity to inspection, faulty staging to blocking and drawing drift to regeneration. Repeat on the replacement.

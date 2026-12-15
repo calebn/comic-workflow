@@ -1,5 +1,6 @@
 """Bind visual prop checks to the staged pose and to its independent ink read."""
 
+import pose_review
 from scene_review import check_fields, sha
 from series import staging_rules
 
@@ -101,6 +102,7 @@ def clearance(brief, report):
         if not any(path.endswith("/skeleton.png") for path in brief.get("prop_views", {})):
             raise ValueError(f"{brief['panel']} render prop_views.py --skeleton and repeat rough")
         check_fields(report, ("skeleton",), brief["panel"])
+        pose_review.observations(brief, report)
     return report
 
 
@@ -111,6 +113,7 @@ def ink(record, report):
     yield from findings(record["brief"]["panel"], report, holders, rough=False)
     if record["brief"].get("trace_required"):
         check_fields(report, ("skeleton",), record["brief"]["panel"])
+        pose_review.ink_observations(record, report)
         if report["skeleton"].strip() == record["handling"]["skeleton"].strip():
             raise ValueError("Trace the ink independently of the rough")
 

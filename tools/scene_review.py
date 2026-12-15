@@ -481,7 +481,10 @@ def stage(issue, name, python):
             continue
         verify_shot(key, load(path))
         run_model(python, MODELS / "block_panel.py", path)
+    from pose_review import stage_views
     from geometry import prepare, render
+
+    stage_views(issue, rows, scene["panels"], python)
 
     prepare(issue)
     if (issue / "Geometry/plan.json").exists():

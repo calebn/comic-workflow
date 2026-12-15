@@ -38,7 +38,13 @@ Keep these modules importable without Blender. Raise a descriptive `ValueError` 
 
 ## Prop handling
 
-[Check the staged support and the ink](../Skills/campaign-comic/references/character-state.md#does-the-pose-carry-the-weight). Use the Blender interpreter for `tools/prop_views.py "$ed" "$panel"` before rough. The Script Supervisor must account for tracked props, additions and empty hands. Series rules can implement `staging.held_items(marks)` to return a mapping from additional item names to holders. Keep character-specific defaults in the campaign. For complex action set trace_required on the beat and add --skeleton. This produces a camera projection and depth coordinates from the saved rig. Use staging.extra_chains(scene, spec) for additional poses as actor → chain → world points. The clean ink needs a blind support_read and its own staging observation. Review images stay with the private edition.
+[Check the staged support and the ink](../Skills/campaign-comic/references/character-state.md#does-the-pose-carry-the-weight). Use the Blender interpreter for `tools/prop_views.py "$ed" "$panel"` before rough. The Script Supervisor must account for tracked props, additions and empty hands. Series rules can implement `staging.held_items(marks)` to return a mapping from additional item names to holders. Keep character-specific defaults in the campaign. See the [whole-body review](../Skills/campaign-comic/references/character-state.md#whole-body-trace) for beat fields and review records.
+
+### Pose checks
+
+`stage` calls `prop_views.py --skeleton` for shots with humanoids. Standard rigs follow the bone names in [pose_trace.py](pose_trace.py) and have deformed meshes with Foot.L and Foot.R vertex groups. Series rules may name nonhuman rigs in `staging.NON_BIPEDS` and supply additional projected figures through `staging.extra_chains(scene, spec)` as actor → chain → world points. Those figures still need visual review. Keep the studies private.
+
+`rough` and `ready` read the current Blender hash, shot fingerprint, measured pose and projected trace. [Pose checks](pose_check.py) flag extreme bends and near intersections of selected limb and torso segments. They probe the set beneath each boot and compare shared actors in world coordinates. Contact tolerance is 6% of leg length and held-joint tolerance is 8%. These are adjustable screening heuristics in the code. Small gaps, twist, cloth, uneven ground, carried weight and intent require an alternate view and a visual read. No physics simulation or mesh collision proof is implied.
 
 ## Verification
 

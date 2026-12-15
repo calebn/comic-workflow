@@ -45,7 +45,11 @@ def roles(packet):
             "match, mismatch or uncertain. Include fields with one visual observation "
             "or occlusion reason per current field. Give repair and retest for each non-match."
         )
-        roles["staging"] += " " + prop_review.TASK + " When trace_required, add an independent full-body reading of the ink in handling.skeleton."
+        roles["staging"] += " " + prop_review.TASK + (
+            " When trace_required, add an independent full-body reading of the ink in handling.skeleton."
+            " For each pose_check actor trace head, spine, shoulders, arms, hips, knees and"
+            " feet in handling.poses[name]. Verify load paths and any rough exceptions in the ink."
+        )
     if "direction" not in packet["frames"][packet["panel"]]:
         del roles["director"]
     if review_rules:

@@ -3,6 +3,7 @@ import subprocess
 
 import character_state
 import identity
+import pose_review
 import prop_review
 from scene_review import (
     check_fields,
@@ -49,7 +50,10 @@ def briefs(issue, rows, keys):
             "handoff": board["handoff"],
             "identity": identity.source(profiles, refs),
         }
-        if beats[key][1].get("trace_required") or len(set(brief["holders"].values())) > 1:
+        check = pose_review.preflight(issue, rows, key, beats[key][1])
+        if check:
+            brief["pose_check"] = check
+        if check or beats[key][1].get("trace_required") or len(set(brief["holders"].values())) > 1:
             brief["trace_required"] = True
         yield key, brief
 
@@ -81,7 +85,10 @@ def proof(issue, brief, prepare=False):
                 "supervisor": "",
                 "silent": "",
                 "continuity": "",
-                "handling": prop_review.template(brief.get("holders", {})),
+                "handling": {
+                    **prop_review.template(brief.get("holders", {})),
+                    **pose_review.template(brief),
+                },
                 "actors": dict.fromkeys(brief["visible"], ""),
             },
         )
@@ -93,7 +100,9 @@ def proof(issue, brief, prepare=False):
         return {
             "brief": brief,
             "prop_check": prop_review.TASK + (
-                " Record handling.skeleton for the full pose, including concealed joints."
+                " Record handling.skeleton from head through both feet, including concealed joints. "
+                "Complete each seeded pose and comparison. Reblock faults. For a false alarm give "
+                "the exact alternate view path and specific visual evidence under exceptions."
                 if brief.get("trace_required") else ""
             ),
             "profiles": identity.select(brief["visible"], key),
@@ -134,7 +143,7 @@ def census(issue, key, prepare=False):
         return {
             "image": str(clean),
             "report": str(path),
-            "task": "Read only the clean art. List each visible character in observed with visual evidence. Include fragments and reflections. List uncertain figures in uncertain, or [] if none. For complex action, independently trace the whole body and each support from the ink. Record support_read with status clear or uncertain and visual evidence under evidence.",
+            "task": "Read only the clean art. List each visible character in observed with visual evidence. Include fragments and reflections. List uncertain figures in uncertain, or [] if none. Independently trace every visible body and each support from the ink. Record support_read with status clear or uncertain and visual evidence under evidence.",
         }
     if not path.exists():
         raise ValueError(
