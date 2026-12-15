@@ -14,12 +14,12 @@ import panel_review
 import photography
 import proof_state
 import script_review
+from series import EXAMPLES, UNREVIEWED
 from check_issue import check
 from continuity_review import review, review_entry
 from scene_review import (
     ARCHIVE,
     ART,
-    FIRST,
     board,
     create,
     direct,
@@ -82,9 +82,9 @@ def frame(issue, key):
         geometry.verify(issue, rows, key, final=True)
     else:
         print("Archive. Original scene approval is not certified.")
-    if issue.resolve() == FIRST and not (issue / "Review.json").exists():
+    if issue.resolve() in UNREVIEWED and not (issue / "Review.json").exists():
         return (
-            "First edition. Inspect the artwork directly. No hand review was recorded."
+            "Archived edition. Inspect the artwork directly. No hand review was recorded."
         )
     review(issue, list(rows.values()), key)
     panel_review.verify_rounds(issue, rows, key)
@@ -245,7 +245,7 @@ def main():
         coverage = ready(path, rows, a.panel)
         if path not in ARCHIVE:
             geometry.verify(path, rows, a.panel)
-        if path not in ARCHIVE and path != script_review.DEMO:
+        if path not in ARCHIVE and path not in EXAMPLES:
             keys = [a.panel] if a.panel else rows
             for key, brief in proof_state.briefs(path, rows, keys):
                 result = proof_state.proof(path, brief, prepare=a.mode == "rough")

@@ -4,14 +4,9 @@ import hashlib
 import json
 import re
 from datetime import datetime, timezone
-from pathlib import Path
+from series import ARCHIVE, EXAMPLES, ROOT
 
 from read_story import reading_view
-
-ROOT = Path(__file__).resolve().parents[1]
-FIRST = ROOT / "Issues/001 - Five Hours Left"
-ARCHIVE = {FIRST, FIRST / "Edition 2"}
-DEMO = ROOT / "Examples/Gate"
 
 
 def draft(issue):
@@ -119,7 +114,7 @@ def decide(issue, action, token, reply):
 
 def require_script(issue):
     issue = issue.resolve()
-    if issue in ARCHIVE or issue == DEMO:
+    if issue in ARCHIVE or issue in EXAMPLES:
         return None
     folder, expected = current(issue)
     path = folder / "decision.json"

@@ -1,29 +1,56 @@
-# Comic workflow tools
+# Configure a comic
 
-Run the commands from the root of the campaign workspace. Inspect the command list with `python3 tools/comic.py --help` and use `--help` on the command you want to run. The assembled [campaign comic skill](../Skills/campaign-comic/SKILL.md) describes the review steps and their inputs.
+The tools resolve settings relative to the checkout containing them. Place the workflow in a directory named `Studio` beside `Campaign`. An independent workflow checkout uses the standard review process and built-in typefaces. Run commands from Studio.
 
-## Run the tests
+## Series settings
 
-In a standalone checkout, install the test dependencies in a Python 3.12 environment and run the modules that use temporary fixtures.
+Start with [a title and a reader slug](../README.md#start-another-comic). These additional fields in `Campaign/style.json` are optional.
+
+| Field | Meaning |
+| --- | --- |
+| `title`, `author`, `creator` | Series and PDF credits. The gallery escapes the series title for HTML. |
+| `reader_slug` | One lowercase route segment for the optional panel reader. Use letters, digits and internal hyphens. |
+| `portrait_prefix` | Prefer the first reference under this prefix. Otherwise the first reference is the portrait. |
+| `fonts` | Map `Voice`, `Story` and `Impact` to TrueType files relative to Studio. Omitted roles use built-in fonts. |
+| `palette` | Hex colors for `ink`, `paper`, `accent`, `caption`, `plaque`, `border`, `outline` and `board`. |
+| `labels`, `in_art` | Extra lettering roles that render as labels and roles permitted to appear in the illustration without coordinates. |
+| `label_phrases` | Map an exact phrase to its display role for existing lettering records. Prefer an explicit role for new lettering. |
+
+The standard proof grid is 1024 × 1536. Each actor in `Art/Characters/Identity.json` needs a list of `references` relative to Studio and a `traits` object. Give each trait a `value` and a `guide`. Keep the registry in sync with the campaign's public identity guide when using the managed runtime.
+
+## Production settings
+
+`Campaign/production.json` can be empty for a local project. Set `master` to the cast file relative to `Art/Models` if it differs from `Cast.blend`. The managed runtime also reads the active `edition`, `proof_page`, and storage configuration. Keep keys in a credential manager.
+
+New issues always require script approval. Omit historical exceptions for a new series. The optional `archives` map names exact directories under `Issues/` with the value `proofs` for archived proof receipts or `unreviewed` for a preserved edition without review records. The optional `archive_stories` map links archived editions to historical scripts under `Issues/`. New editions always use their local `Story.md`. The optional `examples` list names exact historical studies under `Examples/`. Treat changes to these settings as changes to approval policy. They never apply to child editions.
+
+## Custom model and review rules
+
+Set `"rules": true` only in a trusted campaign. This loads Python code from `Campaign/rules/__init__.py`. Import the modules your series uses there, for example `from . import review`. Only the named modules below participate. The ordinary cast, movement, storyboard, approval, proof and independent review checks run without custom rules.
+
+| Module | Contract and callers |
+| --- | --- |
+| `staging` | [Scene checks](scene_review.py) call `shot_inputs` for model hashes, `render_inputs` for extra receipt fields and `check_transfer` for connected poses. [Positions](positions.py) uses `VARIANTS` and `costume_marks`. [Character state](character_state.py) calls `verify_pose`. |
+| `review` | [Panel review](panel_review.py) adds `frame_details(spec)` to the snapshot, appends `staging_prompt(frame)`, displays `review_label(frame)` and calls `review_staging(report, frame, check_fields)` to validate the observations. |
+| `details` | [Geometry](geometry.py) uses `OWNERS`, `check_cast`, `needs_guide`, `archive_pose`, `assets`, `projection`, `costume_pass`, `renderer` and `check_design` to plan, fingerprint and render rigid features. Keep artist-specific model input files and the approval criteria in the campaign. |
+
+Keep these modules importable without Blender. Raise a descriptive `ValueError` for an invalid shot or an incomplete observation. The model subprocess receives the campaign rules directory on its Python search path. Run it through the stage or geometry command.
+
+## Verification
+
+Run the standalone suite with Python 3.12 and [uv](https://docs.astral.sh/uv/). The series test creates a separate comic in a temporary checkout, renders a PDF, and checks that the cast, lettering and approval exceptions stay local.
 
 ```sh
-python3 -m venv .venv
-.venv/bin/python -m pip install boto3==1.44.18 lxml==6.1.1 playwright==1.65.0
-PYTHONPATH=tools .venv/bin/python -m unittest \
-    test_identity test_photography test_preview test_preview_pages \
-    test_preview_spaces test_read_story
+uv venv --python 3.12 .venv
+uv pip sync --python .venv/bin/python --require-hashes runtime/lettering.lock
+.venv/bin/python -B -m unittest discover -s runtime
+.venv/bin/python -B -m unittest discover -s tools
 ```
 
-The standalone preview tests mock storage and browsers. For a local preview check against an edition, install ImageMagick 7 and the Playwright Chromium and WebKit browsers. To create or renew hosted previews, follow the [preview setup guide](../Skills/campaign-comic/references/preview.md).
+After restoring a campaign, run its regression suite from Studio using its lettering environment.
 
-With the campaign workspace hydrated, run `python3 -m unittest discover -s tools` there using the workflow environment. The rest of the suite includes tests that read the campaign's `Examples`, `Art`, `Issues` and `Templates`. Full production workflows also need the campaign's models, fonts, and review records. Staging and geometry need Blender's `bpy`. Lettering and PsychoReader export use ReportLab, ImageMagick and Poppler.
+```sh
+PYTHONPATH=tools .lettering/bin/python -B -m unittest discover -s ../Campaign/tests
+```
 
-## Campaign-specific rules
-
-The workflow is reusable source code extracted from the production of *The Mists Remember*. Some rules still encode that campaign:
-
-- `script_review.py` and the proof checks recognize specific historical editions and their approved receipts.
-- `scene_review.py`, `costume.py`, `geometry.py` and `character_state.py` enforce party-specific models, marks, rigid details and prop ownership.
-- `hat_sheet.py`, `identity_cards.py`, `letter_issue.py` and `psychoreader.py` retain the original costume study, title, lettering, or reader-path conventions.
-
-For a different campaign, supply its own workspace and replace these rules and tests with the equivalent conventions for its cast, art and delivery. Use the unmodified files with the original production workspace to preserve existing proof contracts.
+For actual production checks, install ImageMagick 7 and Poppler. Run the campaign doctor and verify the approved proof. See the [preview guide](../Skills/campaign-comic/references/preview.md) for the optional browser and hosting setup.

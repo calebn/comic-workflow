@@ -10,12 +10,11 @@ from itertools import combinations
 
 import locations
 import script_review
-from costume import SHIELD_SOURCES, check_cast, check_keepsakes
+from series import MASTER, STYLE, staging_rules, run_model
 from positions import changes, declared_cast, require_models
 from script_review import require_script
 
 ROOT = script_review.ROOT
-FIRST = script_review.FIRST
 ARCHIVE = script_review.ARCHIVE
 MODELS = ROOT / "Art/Models"
 SUPERVISION = ("script_supervisor", "handoff", "environment")
@@ -231,21 +230,12 @@ def rough_pixels(pixels):
 
 
 def verify_shot(key, shot):
-    inputs = {"Party.blend": shot["master_sha256"]}
+    inputs = {MASTER: shot["master_sha256"]}
     cast = shot["cast"]
-    if cast.get("Regnor", {}).get("shield_model"):
-        inputs.update({name: sha(MODELS / name) for name in SHIELD_SOURCES})
-    check_cast(shot)
-    check_keepsakes(shot)
     if not (cast or shot.get("set")) or not shot["camera"]:
         raise ValueError(f"{key} has no cast or camera")
-    if "Krustus" in cast:
-        hat = cast["Krustus"].get("hat", {})
-        if hat.get("socket") not in {"Head", "Hand.L", "Hand.R", "off"}:
-            raise ValueError(f"{key} specify Krustus’s hat socket")
-        inputs["Hat of Vermin/Hat of Vermin.blend"] = hat.get("sha256")
-    if "VI" in cast:
-        inputs["VI.blend"] = cast["VI"].get("sha256")
+    if staging_rules:
+        inputs.update(staging_rules.shot_inputs(key, shot, MODELS, sha))
     for filename, digest in inputs.items():
         if sha(MODELS / filename) != digest:
             raise ValueError(f"{key} model changed: {filename}")
@@ -260,17 +250,6 @@ def verify_shot(key, shot):
             else "Locations.blend"
         )
         inputs[library] = sha(MODELS / library)
-    scarves = [
-        p["name"] for p in shot.get("props", []) if p["name"].startswith("Scarf ")
-    ]
-    worn = cast.get("Ru", {}).get("scarf")
-    if (
-        len(scarves) > 1
-        or ("Ru" in cast and scarves and worn is None)
-        or (worn == "off" and "Scarf worn" in scarves)
-        or (worn == "worn" and scarves != ["Scarf worn"])
-    ):
-        raise ValueError(f"{key} conflicting scarf states")
     return inputs
 
 
@@ -324,12 +303,8 @@ def transition(previous, current, beat):
                 raise ValueError(
                     f"{key} {a} and {b} traded sides. Stage the crossing or explain the reverse angle"
                 )
-    if not beat.get("transfer", "").strip():
-        for name in shared:
-            before = previous["cast"][name].get("hat", {}).get("socket")
-            after = current["cast"][name].get("hat", {}).get("socket")
-            if before != after:
-                raise ValueError(f"{key} explain the hat transfer")
+    if staging_rules:
+        staging_rules.check_transfer(previous, current, beat, shared)
 
 
 def pose_key(shot):
@@ -434,18 +409,19 @@ def gather(issue, folder, rows, moves=None):
             image = path.with_suffix(".png")
             receipt = path.with_suffix(".render.json")
             expected = {"shot": sha(path), "render": sha(image)}
-            if shot["cast"].get("Regnor", {}).get("shield_model"):
-                expected["shield_model"] = {
-                    name: inputs["models"][name] for name in SHIELD_SOURCES
-                }
             if issue.resolve() not in ARCHIVE:
                 expected["location"] = refs["location"]
-            if set(shot["cast"]) & {"Ru", "Garrik", "Wulfric"} and (
-                issue.resolve() not in ARCHIVE
-                or receipt.exists()
-                and "fittings" in load(receipt)
-            ):
-                expected["fittings"] = sha(MODELS / "Rigid/Fittings.blend")
+            if staging_rules:
+                expected.update(
+                    staging_rules.render_inputs(
+                        shot,
+                        inputs["models"],
+                        MODELS,
+                        sha,
+                        issue.resolve() in ARCHIVE,
+                        receipt,
+                    )
+                )
             if (issue.resolve() not in ARCHIVE or receipt.exists()) and load(
                 receipt
             ) != expected:
@@ -504,7 +480,7 @@ def stage(issue, name, python):
         if path.with_suffix(".png").exists():
             continue
         verify_shot(key, load(path))
-        subprocess.run([python, str(MODELS / "block_panel.py"), str(path)], check=True)
+        run_model(python, MODELS / "block_panel.py", path)
     from geometry import prepare, render
 
     prepare(issue)
@@ -530,17 +506,18 @@ def board(issue, name):
     review = folder / "review.json"
     if review.exists() or path.exists():
         raise ValueError(f"Preserve {folder} board and review before reblocking")
+    voice = STYLE.get("fonts", {}).get("Voice")
+    palette = STYLE.get("palette", {})
     args = [
         "magick",
         "montage",
-        "-font",
-        str(ROOT / "Art/Lettering/Kalam-Bold.ttf"),
+        *(["-font", str(ROOT / voice)] if voice else []),
         "-pointsize",
         "18",
         "-fill",
-        "#fffae9",
+        palette.get("paper", "white"),
         "-background",
-        "#211c1b",
+        palette.get("board", "black"),
     ]
     for key, image, row in frames:
         if not re.fullmatch(r"S[0-9.]+-[0-9]{3,}", key) or not re.fullmatch(

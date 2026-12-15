@@ -2,7 +2,7 @@ import re
 from pathlib import Path
 
 import scene_review
-from costume import shield
+from series import staging_rules
 from positions import marks
 
 PANEL_ID = re.compile(r"S[0-9.]+-[0-9]{3,}")
@@ -85,21 +85,6 @@ def starting_state(issue, previous, known):
     }
 
 
-def verify_pose(key, actor, pose, fields):
-    if actor == "Regnor":
-        field, actual = "shield", shield(pose)[0]
-    elif actor == "Ru":
-        field, actual = "scarf", pose.get("scarf", "worn")
-    elif actor == "Krustus":
-        field, actual = "hat", pose.get("hat", {}).get("socket")
-    else:
-        return
-    if field in fields and fields[field] != actual:
-        raise ValueError(
-            f"{key} reconcile {actor} {field} with the shot. Expected {fields[field]}, staged {actual}."
-        )
-
-
 def timeline(issue, rows):
     """Return panel continuity in index order and an issue-end character snapshot."""
     indexed = scene_review.index(issue)
@@ -172,7 +157,8 @@ def timeline(issue, rows):
                     }
 
         for actor, pose in shot.get("cast", {}).items():
-            verify_pose(key, actor, pose, state.get(actor, {}))
+            if staging_rules:
+                staging_rules.verify_pose(key, actor, pose, state.get(actor, {}))
         panel_marks = marks(space, shot, beat)
         actors = {
             actor: {

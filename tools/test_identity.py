@@ -15,14 +15,14 @@ class IdentityTest(unittest.TestCase):
         self.addCleanup(temp.cleanup)
         self.root = Path(temp.name)
         (self.root / "Art/Characters").mkdir(parents=True)
-        self.image = self.root / "Art/Characters/wulfric.png"
+        self.image = self.root / "Art/Characters/morgan.png"
         self.image.write_bytes(b"reference")
         self.registry = self.root / "Art/Characters/Identity.json"
         self.registry.write_text(
             json.dumps(
                 {
-                    "Wulfric": {
-                        "references": ["Art/Characters/wulfric.png"],
+                    "Morgan": {
+                        "references": ["Art/Characters/morgan.png"],
                         "traits": {"eyes": {"value": "red", "guide": "iris"}},
                     }
                 }
@@ -34,7 +34,7 @@ class IdentityTest(unittest.TestCase):
         self.issue = self.root / "issue"
         (self.issue / "Pages").mkdir(parents=True)
         (self.issue / "Pages/01.png").write_bytes(b"page")
-        (self.issue / "shot.json").write_text(json.dumps({"cast": {"Wulfric": {}}}))
+        (self.issue / "shot.json").write_text(json.dumps({"cast": {"Morgan": {}}}))
         (self.issue / "panels.tsv").write_text(
             "panel_id\tpage\tshot_file\tidentity_cast\nP1\t1\tshot.json\t\n"
         )
@@ -44,7 +44,7 @@ class IdentityTest(unittest.TestCase):
     def test_draft_and_visible_or_hidden(self):
         self.assertEqual(
             identity.draft(self.records),
-            {"Wulfric": {"eyes": {"observed": "", "evidence": ""}}},
+            {"Morgan": {"eyes": {"observed": "", "evidence": ""}}},
         )
         for value, evidence in [
             ("red", "red iris visible"),
@@ -53,21 +53,21 @@ class IdentityTest(unittest.TestCase):
             identity.verify(
                 "P1",
                 self.records,
-                {"Wulfric": {"eyes": {"observed": value, "evidence": evidence}}},
+                {"Morgan": {"eyes": {"observed": value, "evidence": evidence}}},
             )
         for value, evidence in [("gold", "gold iris"), ("hidden", ""), ("", "visible")]:
-            with self.assertRaisesRegex(ValueError, "P1 Wulfric eyes"):
+            with self.assertRaisesRegex(ValueError, "P1 Morgan eyes"):
                 identity.verify(
                     "P1",
                     self.records,
-                    {"Wulfric": {"eyes": {"observed": value, "evidence": evidence}}},
+                    {"Morgan": {"eyes": {"observed": value, "evidence": evidence}}},
                 )
 
     def test_missing_and_unexpected(self):
         for observations in [
             {},
-            {"Wulfric": {}},
-            {"Wulfric": {"ears": {}}},
+            {"Morgan": {}},
+            {"Morgan": {"ears": {}}},
             {"Other": {}},
         ]:
             with self.assertRaises(ValueError):
@@ -88,7 +88,7 @@ class IdentityTest(unittest.TestCase):
         self.assertEqual(
             identity.profiles(
                 self.issue,
-                {"panel_id": "P1", "shot_file": "", "identity_cast": "Wulfric"},
+                {"panel_id": "P1", "shot_file": "", "identity_cast": "Morgan"},
             ),
             self.records,
         )
@@ -104,7 +104,7 @@ class IdentityTest(unittest.TestCase):
             initial,
             identity.receipt("P1", "proof", identity.profiles(self.issue, self.row)),
         )
-        registry["Wulfric"]["traits"]["eyes"]["value"] = "blue"
+        registry["Morgan"]["traits"]["eyes"]["value"] = "blue"
         self.registry.write_text(json.dumps(registry))
         self.assertNotEqual(
             initial,
@@ -121,7 +121,7 @@ class IdentityTest(unittest.TestCase):
             hands="none",
             **dict.fromkeys(ART, "visible"),
         )
-        entry["identity"]["Wulfric"]["eyes"] = {
+        entry["identity"]["Morgan"]["eyes"] = {
             "observed": "red",
             "evidence": "red iris",
         }
@@ -133,7 +133,7 @@ class IdentityTest(unittest.TestCase):
         draft.unlink()
         prepare(self.issue)
         self.assertEqual(
-            json.loads(draft.read_text())["P1"]["identity"]["Wulfric"]["eyes"][
+            json.loads(draft.read_text())["P1"]["identity"]["Morgan"]["eyes"][
                 "observed"
             ],
             "",

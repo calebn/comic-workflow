@@ -88,10 +88,10 @@ class WorkspaceTest(unittest.TestCase):
             ws.configure(self.studio, self.storage)
 
     def test_identity_drift(self):
-        (self.campaign / "Identity.json").write_text(json.dumps({"VI": "five"}))
+        (self.campaign / "Identity.json").write_text(json.dumps({"Morgan": "green"}))
         path = self.studio / "Art/Characters"
         path.mkdir(parents=True)
-        (path / "Identity.json").write_text(json.dumps({"VI": "four"}))
+        (path / "Identity.json").write_text(json.dumps({"Morgan": "blue"}))
         with self.assertRaisesRegex(ValueError, "Identity.json"):
             ws.check_profiles(self.studio)
 

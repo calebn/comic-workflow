@@ -4,27 +4,27 @@ The Script Supervisor owns the state between panels. The Director owns the perfo
 
 ## Record changes once
 
-After a character correction, update the [identity registry](../../../Art/Characters/Identity.json) for enduring features. Add the approved reference there and rebuild the [character cards](../../../Art/Characters/Identity.html) with `python3 tools/identity_cards.py`. Use [Visible props](../../../Art/Models/Visible%20props.md) to distinguish the owner of a keepsake from the character carrying it in a particular issue. Record that story state in the issue and keep the visual rule in the registry. Recheck the new brief before drawing. A screen-side description of a symbol assumes a front view. Follow its projection around a turn.
+After a character correction, update the series identity registry for enduring features. Add the approved reference there and rebuild the character cards with `python3 tools/identity_cards.py`. Check the series prop register for the starting owner and the issue state for the current holder. Record that story state in the issue and keep the visual rule in the registry. Recheck the new brief before drawing. A screen-side description of a symbol assumes a front view. Follow its projection around a turn.
 
 Create `Characters.json` in the edition. Use the following shape.
 
 ```json
 {
   "previous": null,
-  "scenes": {"wind": ["Aethelgard", "Ru", "Wulfric"]},
+  "scenes": {"wind": ["Mara", "Jon"]},
   "changes": {
-    "S01-110": {"Ru": {"scarf": "worn", "source": "Draft 004, S01-110"}},
-    "S01-168": {"Ru": {"scarf": "off", "source": "Draft 004, S01-168"}}
+    "P001": {"Mara": {"letter": "held", "source": "Approved draft, page 1"}},
+    "P002": {"Mara": {"letter": "delivered", "source": "Approved draft, page 2"}}
   }
 }
 ```
 
 - Use `null` for the opening issue. Otherwise give the preceding completed edition’s directory relative to the comic root. Preserve that edition in Git.
 - List the participants in each scene by directory name, including silent companions and offscreen speakers. A scene roster covers the whole sequence. It does not place everyone beside the camera or imply that everyone witnessed a clue.
-- In `panels.tsv`, set `identity_cast` to exactly the visible registered actors, including VI, reflections, fragments and background figures. Use `none` for an empty shot. Match the Blender cast and the Director’s acting cues. Keep appearances distinct from who spoke.
+- In `panels.tsv`, set `identity_cast` to exactly the visible registered actors, including reflections, fragments and background figures. Use `none` for an empty shot. Match the Blender cast and the Director’s acting cues. Keep appearances distinct from who spoke.
 - Record persistent changes on the first panel where they take effect. Give each actor’s change a source, such as a transcript turn, approved correction or staging decision. Use stable field names and nonempty text. A later value replaces that field only. The index sets reading order, even when the panel numbers jump. A cutaway preserves the prior state.
-- Track story-relevant changes such as injuries, wet clothing, an active magical effect, a clue someone learned or a theory they hold. Mark guesses as guesses. Track a unique prop under one owner and name its current holder. Keep transient grip, expression, pose and gaze in the shot and direction. Keep permanent features in [Identity.json](../../../Art/Characters/Identity.json).
-- Use `Ru.scarf` with `worn` or `off`, `Regnor.shield` with `carried`, `raised`, `stowed` or `set-aside`, and `Krustus.hat` with the socket `Head`, `Hand.R`, `Hand.L` or `off`. The check compares these fields with the rig when declared. Review the rest visually.
+- Track story-relevant changes such as injuries, wet clothing, an active magical effect, a clue someone learned or a theory they hold. Mark guesses as guesses. Track a unique prop under one owner and name its current holder. Keep transient grip, expression, pose and gaze in the shot and direction. Keep permanent features in the series identity registry.
+- Use the series field names and values when a series rule checks them against the rig. Inspect all recorded state against the finished artwork.
 
 ## Clear a small proof before spending a final illustration
 
@@ -65,10 +65,10 @@ The staging reviewer compares the finished ink with `continuity.brief` in the ro
 ```json
 {
   "characters": {
-    "Ru": {
+    "Mara": {
       "status": "match",
-      "evidence": "Her raised hand stops at her bare throat.",
-      "fields": {"scarf": "The silk clears her collar."}
+      "evidence": "Her open hand is empty after the delivery.",
+      "fields": {"letter": "Jon holds the envelope at the edge of the frame."}
     }
   }
 }

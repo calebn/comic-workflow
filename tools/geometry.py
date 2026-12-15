@@ -2,11 +2,10 @@
 
 import json
 import math
-import subprocess
 from pathlib import Path
 from tempfile import TemporaryDirectory
 
-from costume import DETAILS, SHIELD_SOURCES, check_cast
+from series import details_rules, run_model
 from scene_review import (
     ARCHIVE,
     MODELS,
@@ -20,28 +19,19 @@ from scene_review import (
     verify_shot,
 )
 
-OWNERS = {
-    **DETAILS,
-    "Ru": "horns",
-    "Wulfric": "pendant",
-    "Krustus": "hat",
-    "Garrik": "cog",
-}
-RIGID = MODELS / "Rigid"
-
 
 def requirements(issue, rows):
+    if not details_rules:
+        return {}
     result = {}
     last = None
     for key, row in rows.items():
         if not row["shot_file"]:
             continue
         shot = load(local(issue, row["shot_file"]))
-        last = check_cast(shot, last)
+        last = details_rules.check_cast(shot, last)
         for owner, pose in shot["cast"].items():
-            if owner in OWNERS and (
-                owner != "Krustus" or pose.get("hat", {}).get("socket") != "off"
-            ):
+            if details_rules.needs_guide(owner, pose):
                 result[key + "-" + owner] = {
                     "panel": key,
                     "owner": owner,
@@ -66,32 +56,12 @@ def resolved(issue, row, item):
         pose["bones"]["Head"] = change["head"]
         if "camera" in change:
             shot["camera"].update(change["camera"])
-        if "pendant" in change:
-            pose["pendant"] = change["pendant"]
+        details_rules.archive_pose(pose, change)
     if owner not in shot["cast"]:
         raise ValueError("Missing actor " + owner)
-    if shot["cast"][owner].get("hat", {}).get("socket") == "off":
-        raise ValueError("Hat is off")
+    if not details_rules.needs_guide(owner, shot["cast"][owner]):
+        raise ValueError("Inactive detail for " + owner)
     return shot
-
-
-def assets():
-    files = [
-        "rigid_render.py",
-        "rigid_pose.py",
-        "hat_pose.py",
-        "continuity.py",
-        "Rigid/Fittings.blend",
-        "Party.blend",
-        "Hat of Vermin/Hat of Vermin.blend",
-    ]
-    return {f: sha(MODELS / f) for f in files}
-
-
-def costume_pass(issue, owner, shot=None):
-    if owner == "Wulfric" and shot and shot.get("sunrise_bearer") == owner:
-        return False
-    return owner in DETAILS or (owner == "Wulfric" and issue.resolve() not in ARCHIVE)
 
 
 def entries(issue, rows, only=None):
@@ -102,32 +72,25 @@ def entries(issue, rows, only=None):
     missing = needed.keys() - plan.keys()
     if missing:
         raise ValueError("Unstaged features: " + ", ".join(sorted(missing)))
-    files = assets()
+    if not details_rules:
+        raise ValueError("Configure campaign rules before projecting details")
+    files = details_rules.assets(MODELS, sha)
     for label, item in plan.items():
         key, owner = item["panel"], item["owner"]
         if only and key != only:
             continue
-        if key not in rows or owner not in OWNERS or label != key + "-" + owner:
+        if (
+            key not in rows
+            or owner not in details_rules.OWNERS
+            or label != key + "-" + owner
+        ):
             raise ValueError("Invalid detail " + label)
         shot = resolved(issue, rows[key], item)
         if issue.resolve() not in ARCHIVE:
             verify_shot(key, shot)
-        refs = files
-        if costume_pass(issue, owner, shot):
-            refs = {
-                **files,
-                **{
-                    f: sha(MODELS / f)
-                    for f in ("wardrobe.py", "costume_render.py", "keepsakes.py")
-                },
-            }
-        if owner == "Regnor" and shot["cast"][owner].get("shield_model"):
-            refs = refs | {name: sha(MODELS / name) for name in SHIELD_SOURCES}
-        detail_shot = shot
-        if owner != "Regnor" and "shield_model" in shot["cast"].get("Regnor", {}):
-            cast = {**shot["cast"], "Regnor": dict(shot["cast"]["Regnor"])}
-            cast["Regnor"].pop("shield_model")
-            detail_shot = {**shot, "cast": cast}
+        detail_shot, refs = details_rules.projection(
+            issue.resolve() in ARCHIVE, owner, shot, files, MODELS, sha
+        )
         identity = fingerprint([detail_shot, owner, refs])
         folder = issue / "Geometry" / label / identity[:12]
         yield label, item, shot, folder, identity
@@ -155,7 +118,9 @@ def render(issue, python, only=None):
             {
                 "who": item["owner"],
                 "shot": shot,
-                "costume": costume_pass(issue, item["owner"], shot),
+                "costume": details_rules.costume_pass(
+                    issue.resolve() in ARCHIVE, item["owner"], shot
+                ),
             }
         )
         outputs.append((folder, digest))
@@ -166,19 +131,12 @@ def render(issue, python, only=None):
                 staging.mkdir()
                 job["out"] = str(staging)
             req = Path(tmp) / "batch.json"
-            full_shields = [
-                job
-                for job in jobs
-                if job["who"] == "Regnor"
-                and job["shot"]["cast"]["Regnor"].get("shield_model")
-            ]
-            for script, batch in (
-                ("costume_render.py", [job for job in jobs if job not in full_shields]),
-                ("shield_model.py", full_shields),
-            ):
-                if batch:
-                    req.write_text(json.dumps(batch))
-                    subprocess.run([python, str(MODELS / script), str(req)], check=True)
+            batches = {}
+            for job in jobs:
+                batches.setdefault(details_rules.renderer(job), []).append(job)
+            for script, batch in batches.items():
+                req.write_text(json.dumps(batch))
+                run_model(python, MODELS / script, req)
             for job, (folder, digest) in zip(jobs, outputs, strict=True):
                 staging = Path(job["out"])
                 create(staging / "receipt.json", receipt(staging, digest))
@@ -253,14 +211,9 @@ def overlay(issue):
 
 
 def check_design():
-    data = load(RIGID / "approval.json")
-    if (
-        data.get("status") != "approved"
-        or data.get("bands_per_horn") != 3
-        or data["library"] != sha(RIGID / "Fittings.blend")
-        or data["sheet"] != sha(RIGID / "Turnaround.png")
-    ):
-        raise ValueError("Review Ru’s revised model and turnaround")
+    if not details_rules:
+        raise ValueError("Configure campaign rules before projecting details")
+    details_rules.check_design(MODELS, load, sha)
 
 
 def verify(issue, rows, only=None, final=False):

@@ -123,7 +123,7 @@ def census(issue, key, prepare=False):
         return {
             "image": str(clean),
             "report": str(path),
-            "task": "Read only the clean art. List each visible party member or VI in observed with visual evidence. Include fragments and reflections. List uncertain figures in uncertain, or [] if none.",
+            "task": "Read only the clean art. List each visible character in observed with visual evidence. Include fragments and reflections. List uncertain figures in uncertain, or [] if none.",
         }
     if not path.exists():
         raise ValueError(

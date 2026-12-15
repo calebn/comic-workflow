@@ -3,6 +3,7 @@
 import argparse
 import json
 import math
+import re
 import subprocess
 from collections import Counter
 from pathlib import Path
@@ -11,8 +12,9 @@ from tempfile import TemporaryDirectory
 from check_issue import check
 from letter_issue import render
 from scene_review import ARCHIVE, index, load
+from series import STYLE
 
-SERIES = "curse-of-strahd"
+SERIES = STYLE.get("reader_slug", "series")
 PANEL_LONG_EDGE = 2048
 
 
@@ -115,6 +117,8 @@ def export(issue, number, destination):
     layouts = load(issue / "reader-layout.json")
     if len(layouts) != len(counts):
         raise ValueError("One reader layout required per page")
+    if not isinstance(SERIES, str) or not re.fullmatch(r"[a-z0-9]+(?:-[a-z0-9]+)*", SERIES):
+        raise ValueError("Set a lowercase, hyphenated reader_slug in Campaign/style.json")
     route = Path(SERIES) / f"issue{number}"
     destination.parent.mkdir(parents=True, exist_ok=True)
     with TemporaryDirectory(dir=destination.parent) as tmp:
