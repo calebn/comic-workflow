@@ -1,0 +1,83 @@
+<!doctype html>
+<html lang="en"><meta charset="utf-8"><meta name="viewport" content="width=device-width, initial-scale=1">
+<title>Costume continuity • Geometry review</title>
+<style>
+*{box-sizing:border-box}body{margin:0;background:#171819;color:#f1eada;font:16px/1.45 system-ui,sans-serif}main{max-width:1180px;margin:auto;padding:22px}
+h1{font:36px Georgia,serif;margin:0 0 8px}p{margin:6px 0 15px;color:#d3c8b9}nav,header{display:flex;align-items:center;flex-wrap:wrap;gap:12px}
+nav{padding:12px 0;border-block:1px solid #53504a;margin:12px 0}select,button{max-width:100%;font:inherit;color:inherit;border:1px solid #736452;background:#252322;border-radius:6px;padding:8px}
+button{cursor:pointer}button:hover{background:#433934}input{accent-color:#6ee2dc;vertical-align:middle}header{justify-content:space-between}
+a,strong{color:#f2c282}a{display:inline-block;padding:8px 6px}.images{display:grid;grid-template-columns:repeat(3,minmax(0,1fr));gap:12px}
+figure{margin:0}figcaption{font-weight:600;margin:8px 0}svg,img{width:100%;display:block;aspect-ratio:1;background:#242527}#controls{display:flex;flex-wrap:wrap;gap:12px;align-items:center}
+small{color:#c5c0b4}.hidden{display:none!important}
+@media(max-width:700px){main{padding:12px}.images{grid-template-columns:1fr 1fr}figure:last-child{grid-column:1/-1}h1{font-size:28px}select{font-size:15px}}
+</style>
+<main>
+<header><h1>Costume continuity</h1><strong id="count"></strong></header>
+<p>Align the face or garment first. The aqua shape shows the visible part of the rigid model. A change of viewpoint needs a new pose.</p>
+<nav><select id="owner" aria-label="Character"><option value="">All characters</option></select><select id="status" aria-label="Review status"><option value="">All findings</option></select><button id="prev" aria-label="Previous detail">←</button><select id="which" aria-label="Panel"></select><button id="next" aria-label="Next detail">→</button><a id="page">Full page</a><a id="layer">Transparent layer</a><a id="trace">Framed trace</a></nav>
+<div id="controls"><label>Overlay <input id="alpha" type="range" min="0" max="100" value="54"></label><label><input id="tint" type="checkbox" checked> Aqua</label>
+<label>Size <input id="scale" type="range" min="50" max="175" value="100"></label>
+<button id="reset">Reset</button><small>Drag the overlay or use arrow keys in the last view.</small></div>
+<div class="images">
+<figure><figcaption>Model</figcaption><img id="model" alt="The posed model and its attachment"></figure>
+<figure><figcaption>Printed art</figcaption><svg id="print" role="img" aria-label="Printed detail"><image width="1024" height="1536"/></svg></figure>
+<figure><figcaption>Registration</figcaption><svg id="match" tabindex="0" aria-label="Movable model over artwork" style="touch-action:none;cursor:move">
+<defs><filter id="aqua" color-interpolation-filters="sRGB"><feFlood flood-color="#60f7ed"/><feComposite in2="SourceAlpha" operator="in"/></filter></defs>
+<image id="ink" width="1024" height="1536"/><image id="shape"/></svg></figure>
+</div>
+<p><strong id="state"></strong> <span id="notes"></span></p><small id="coords"></small>
+</main>
+<script>
+const data=__DATA__, el=id=>document.getElementById(id), match=el('match'), pick=el('which'), owner=el('owner'), shape=el('shape')
+let entry, box, dx=0,dy=0,drag
+for(const name of new Set(data.map(d=>d.owner)))owner.add(new Option(name,name))
+function update(){
+ if(!box)return
+ const [x,y,w]=box,side=w*el('scale').value/100
+ for(const [k,v] of Object.entries({x:x+dx-side/2,y:y+dy-side/2,width:side,height:side,opacity:el('alpha').value/100,filter:el('tint').checked?'url(#aqua)':'none'}))shape.setAttribute(k,v)
+ el('coords').textContent='Placement in page pixels   ['+[x+dx,y+dy,side].map(v=>v.toFixed(2)).join(', ')+']   •   Adjustments are temporary.'
+}
+function reset(){dx=dy=0;el('scale').value=100;el('alpha').value=54;el('tint').checked=true;update()}
+function show(){
+ entry=data.find(d=>d.id===pick.value)
+ box=entry.box
+ el('count').textContent=(pick.selectedIndex+1)+' / '+pick.length
+ el('model').src=entry.path+'/guide.png'
+ el('page').href=entry.page
+ el('layer').href=entry.path+'/layer.png'
+ el('trace').href=entry.path+'/trace.svg'
+ el('notes').textContent=entry.note
+ el('state').textContent=entry.state
+ el('coords').textContent=''
+ el('controls').classList.toggle('hidden',!box)
+ match.parentElement.classList.toggle('hidden',!box)
+ el('print').firstElementChild.setAttribute('href',entry.page)
+ el('ink').setAttribute('href',entry.page)
+ shape.setAttribute('href',el('layer').href)
+ const [x,y,w]=box||[512,768,1536]
+ for(const v of [match,el('print')])v.setAttribute('viewBox',[x-w/2,y-w/2,w,w].join(' '))
+ reset()
+}
+function list(){
+ const status=el('status'), old=status.value
+ const items=data.filter(d=>!owner.value||owner.value===d.owner)
+ status.replaceChildren(new Option('All findings',''))
+ for(const state of new Set(items.map(d=>d.state.split(' · ')[0])))status.add(new Option(state,state))
+ if([...status.options].some(o=>o.value===old))status.value=old
+ pick.replaceChildren()
+ for(const d of items)if(!status.value||d.state.startsWith(status.value+' · '))pick.add(new Option(d.title,d.id))
+ show()
+}
+el('status').onchange=list
+owner.onchange=list;pick.onchange=show
+for(const [name,delta] of [['prev',-1],['next',1]])el(name).onclick=()=>{pick.selectedIndex=(pick.selectedIndex+pick.length+delta)%pick.length;show()}
+for(const id of ['scale','alpha','tint'])el(id).oninput=update
+el('reset').onclick=reset
+match.onpointerdown=e=>{match.setPointerCapture(e.pointerId);drag=[e.clientX,e.clientY,dx,dy]}
+match.onlostpointercapture=()=>drag=null
+match.onpointermove=e=>{if(!drag)return;const factor=box[2]/match.clientWidth;dx=drag[2]+(e.clientX-drag[0])*factor;dy=drag[3]+(e.clientY-drag[1])*factor;update()}
+match.onkeydown=e=>{const dir={ArrowUp:[0,-1],ArrowDown:[0,1],ArrowLeft:[-1,0],ArrowRight:[1,0]}[e.key];if(dir){e.preventDefault();dx+=dir[0];dy+=dir[1];update()}}
+list()
+
+if(data.some(d=>d.id===location.hash.slice(1))){pick.value=location.hash.slice(1);show()}
+</script></html>

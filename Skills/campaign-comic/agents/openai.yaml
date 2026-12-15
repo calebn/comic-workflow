@@ -1,0 +1,4 @@
+interface:
+  display_name: "Campaign Comic"
+  short_description: "Direct performances, block scenes and review comic panels"
+  default_prompt: "Use $campaign-comic to review this scene and its panels for performance, framing and continuity before drawing."

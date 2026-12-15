@@ -1,0 +1,163 @@
+import json
+import unittest
+from pathlib import Path
+from tempfile import TemporaryDirectory
+from unittest.mock import patch
+
+import workspace as ws
+
+
+class WorkspaceTest(unittest.TestCase):
+    def setUp(self):
+        tmp = TemporaryDirectory()
+        self.addCleanup(tmp.cleanup)
+        self.root = Path(tmp.name)
+        self.studio = self.root / "Studio"
+        self.studio.mkdir()
+        self.campaign = self.root / "Campaign"
+        self.campaign.mkdir()
+        self.initial = {
+            f"{group}.dvc": f"outs:\n- md5: {'a' * 32}.dir\n  size: 40\n  nfiles: 2\n  hash: md5\n  path: {group}\n"
+            for group in ws.GROUPS
+        }
+        self.original = self.initial["Art.dvc"]
+        self.new = self.original.replace("a" * 32, "b" * 32)
+        self.next = {**self.initial, "Art.dvc": self.new}
+        ws.write_versions(ws.manifest(self.studio), self.initial)
+        self.storage = {
+            "bucket": "test-asset-store",
+            "region": "sfo3",
+            "service": "test",
+        }
+
+    def test_changed_pointer_cannot_be_lost_on_restore(self):
+        with patch.object(ws, "dvc"):
+            ws.restore(self.studio, self.storage)
+            self.studio.joinpath("Art.dvc").write_text("local edits")
+            with self.assertRaisesRegex(ValueError, "local edits"):
+                ws.restore(self.studio, self.storage)
+            self.assertEqual(self.studio.joinpath("Art.dvc").read_text(), "local edits")
+
+    def test_failed_upload_keeps_published_versions(self):
+        with patch.object(ws, "dvc") as dvc:
+            ws.restore(self.studio, self.storage)
+            for group in ws.GROUPS:
+                (self.studio / group).mkdir()
+            dvc.side_effect = [None, ValueError("unavailable")]
+            with self.assertRaisesRegex(ValueError, "unavailable"):
+                ws.save(self.studio, self.storage)
+            self.assertEqual(
+                ws.read_versions(ws.manifest(self.studio))["Art.dvc"], self.original
+            )
+
+    def test_credentials_only_passed_to_storage(self):
+        with patch.dict(
+            ws.os.environ,
+            {"COMIC_ASSET_KEY": "test-id", "COMIC_ASSET_SECRET": "secret"},
+        ):
+            env = ws.asset_env(self.storage)
+            self.assertEqual(env["AWS_ACCESS_KEY_ID"], "test-id")
+            self.assertNotIn("AWS_ACCESS_KEY_ID", ws.os.environ)
+            self.assertEqual(env["AWS_SECRET_ACCESS_KEY"], "secret")
+
+    def test_modified_storage_endpoint_rejected(self):
+        path = self.studio / ".dvc"
+        path.mkdir()
+        (path / "config").write_text("[core]\n    no_scm = True\n    remote = test\n")
+        with self.assertRaisesRegex(ValueError, "storage"):
+            ws.configure(self.studio, self.storage)
+
+    def test_identity_drift(self):
+        (self.campaign / "Identity.json").write_text(json.dumps({"VI": "five"}))
+        path = self.studio / "Art/Characters"
+        path.mkdir(parents=True)
+        (path / "Identity.json").write_text(json.dumps({"VI": "four"}))
+        with self.assertRaisesRegex(ValueError, "Identity.json"):
+            ws.check_profiles(self.studio)
+
+    def test_macos_keychain_has_a_line_ending(self):
+        import base64
+        from types import SimpleNamespace
+
+        out = base64.b64encode(b'["id","key"]') + b"\n"
+        with (
+            patch.dict(ws.os.environ, {}, clear=True),
+            patch.object(ws.sys, "platform", "darwin"),
+            patch.object(
+                ws.subprocess,
+                "run",
+                return_value=SimpleNamespace(returncode=0, stdout=out),
+            ),
+        ):
+            self.assertEqual(ws.asset_env(self.storage)["AWS_SECRET_ACCESS_KEY"], "key")
+
+    def test_incoming_versions_update_a_clean_workspace(self):
+        with patch.object(ws, "dvc") as dvc:
+            ws.restore(self.studio, self.storage)
+            ws.write_versions(ws.manifest(self.studio), self.next)
+            dvc.return_value = {}
+            ws.restore(self.studio, self.storage)
+            self.assertEqual((self.studio / "Art.dvc").read_text(), self.new)
+
+    def test_git_update_does_not_replace_unsaved_work(self):
+        with patch.object(ws, "dvc") as dvc:
+            ws.restore(self.studio, self.storage)
+            ws.write_versions(ws.manifest(self.studio), self.next)
+            dvc.return_value = {"Art.dvc": ["modified"]}
+            with self.assertRaisesRegex(ValueError, "local edits"):
+                ws.restore(self.studio, self.storage)
+            self.assertEqual((self.studio / "Art.dvc").read_text(), self.original)
+            with self.assertRaisesRegex(ValueError, "restore"):
+                ws.save(self.studio, self.storage)
+
+    def test_restore_same_version_refuses_to_overwrite_edits(self):
+        with patch.object(ws, "dvc") as dvc:
+            ws.restore(self.studio, self.storage)
+            dvc.return_value = {"Issues.dvc": ["modified"]}
+            with self.assertRaisesRegex(ValueError, "local edits"):
+                ws.restore(self.studio, self.storage)
+
+    def test_interrupted_pull_preserves_old_version(self):
+        with patch.object(ws, "dvc") as dvc:
+            ws.restore(self.studio, self.storage)
+            ws.write_versions(ws.manifest(self.studio), self.next)
+            dvc.side_effect = [{}, OSError("offline")]
+            with self.assertRaises(OSError):
+                ws.restore(self.studio, self.storage)
+            self.assertEqual((self.studio / "Art.dvc").read_text(), self.original)
+
+    def test_metadata_after_success(self):
+        with patch.object(ws, "dvc") as dvc:
+            ws.restore(self.studio, self.storage)
+            for group in ws.GROUPS:
+                (self.studio / group).mkdir()
+
+            def upload(studio, config, operation, targets):
+                if operation == "add":
+                    (studio / "Art.dvc").write_text(self.new)
+                self.assertEqual(
+                    ws.read_versions(ws.manifest(self.studio))["Art.dvc"], self.original
+                )
+
+            dvc.side_effect = upload
+            ws.save(self.studio, self.storage)
+            self.assertEqual(
+                ws.read_versions(ws.manifest(self.studio))["Art.dvc"], self.new
+            )
+
+    def test_public_lock_rejects_extra_material(self):
+        with self.assertRaises(ValueError):
+            ws.write_versions(
+                ws.manifest(self.studio), {**self.next, "private": "data"}
+            )
+        self.assertEqual(ws.read_versions(ws.manifest(self.studio)), self.initial)
+
+    def test_user_storage_configuration_cannot_change_private_acl(self):
+        with (
+            patch.object(ws, "run") as run,
+            patch.object(ws, "asset_env", return_value={}),
+        ):
+            ws.dvc(self.studio, self.storage, "push", ["Art.dvc"])
+            env = run.call_args.kwargs["env"]
+            self.assertEqual(env["DVC_GLOBAL_CONFIG_DIR"], env["DVC_SYSTEM_CONFIG_DIR"])
+            self.assertIn("acl = private", (self.studio / ".dvc/config").read_text())
