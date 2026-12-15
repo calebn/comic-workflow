@@ -36,6 +36,10 @@ Set `"rules": true` only in a trusted campaign. This loads Python code from `Cam
 
 Keep these modules importable without Blender. Raise a descriptive `ValueError` for an invalid shot or an incomplete observation. The model subprocess receives the campaign rules directory on its Python search path. Run it through the stage or geometry command.
 
+## Prop handling
+
+[Check the staged support and the ink](../Skills/campaign-comic/references/character-state.md#does-the-pose-carry-the-weight). Use the Blender interpreter for `tools/prop_views.py "$ed" "$panel"` before rough. The Script Supervisor must account for tracked props, additions and empty hands. Series rules can implement `staging.held_items(marks)` to return a mapping from additional item names to holders. Keep character-specific defaults in the campaign. For complex action set trace_required on the beat and add --skeleton. This produces a camera projection and depth coordinates from the saved rig. Use staging.extra_chains(scene, spec) for additional poses as actor → chain → world points. The clean ink needs a blind support_read and its own staging observation. Review images stay with the private edition.
+
 ## Verification
 
 Run the standalone suite with ImageMagick 7, Python 3.12 and [uv](https://docs.astral.sh/uv/). The series test creates a separate comic in a temporary checkout, renders a PDF, and checks that the cast, lettering and approval exceptions stay local.

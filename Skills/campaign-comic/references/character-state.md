@@ -79,3 +79,44 @@ Use `uncertain` for another inspection or `mismatch` for a correction. Supply `r
 ## Close the issue
 
 After the complete issue passes, run `python3 tools/comic.py handoff "$ed"`. Commit `Characters.end.json` with the reviewed edition. It records the closing fields and a receipt tied to the index, state and final review. A changed predecessor requires a fresh verified handoff. Preserve the earlier edition before replacing a snapshot.
+
+## Does the pose carry the weight?
+
+The Script Supervisor checks every panel before ink and again on the clean drawing. Read the pose at phone width first. Can you tell what carries the weight? Compare the approved study and adjoining shots. A correct attachment can still leave an object floating, balanced on an implausible surface or crossing the body. Inspect all visible contact, including unregistered characters, shared loads, handoffs and cropped hands. Allow natural occlusion. Do not force a thumb into view or impose a universal angle.
+
+Before running rough on a panel with visible handling, run the following with the pinned Blender Python. This renders two small alternate views of the **same saved pose** in Studies/Handling. It does not move the actors or save over the scene. Inspect the actual support from another angle. If the camera target is far from the hands, rerun with `--focus ACTOR` to center two more views on the character. If both views are blocked, make a clearer study and keep the shot on hold. A changed pose or changed study requires a fresh rough review.
+
+```sh
+.blender/bin/python -B tools/prop_views.py "$ed" "$panel"
+```
+
+Fill in the rough report’s handling section. The form seeds tracked attachments and series requirements. Add other items by stable name, including objects carried by extras. If no one carries anything, leave items empty and describe what the hands are doing in survey. For an obscured object give its holder, status hidden and an occlusion reason. For visible objects record observations like these.
+
+```json
+{
+  "handling": {
+    "survey": "Only Mara carries anything. Her other hand holds the door.",
+    "items": {
+      "prop basket": {
+        "holder": "Mara",
+        "status": "natural",
+        "contact": "The handle rests inside the curled fingers.",
+        "anatomy": "The wrist continues the visible forearm through the cuff.",
+        "weight": "The shoulder dips on the loaded side.",
+        "clearance": "The rim clears the hip as she turns into the doorway.",
+        "view": "The side view shows the far edge below the wrist."
+      }
+    }
+  }
+}
+```
+
+For a shared load or rescue, record each carrier and each brace as a separate item. Follow every shoulder, elbow and wrist to its contact in the shot and a second view. Check which limb passes in front and what actually bears weight. Look for a sag, a compressed fold or another visible effect of the load. Hands merely touching clothing do not establish support. If an occluded limb leaves the action ambiguous, return it to blocking.
+
+At ink review, read the image independently before comparing continuity.handling. Use the same handling structure in staging.json, checking the phone proof and full-size ink instead of repeating view. Confirm which limb supports each object, gravity, wrist and elbow continuity, clearance, shadows and the preceding and following pose. For uncertain or mismatch, record evidence, repair and retest. Include source set to pose for a staging error or ink for drawing drift. An unresolved observation returns to inspection. A faulty pose goes back to blocking. Drift in the artwork goes back to generation. Recheck the replacement against the new evidence before clearing it.
+
+### Whole-body trace
+
+Set `trace_required: true` on a scene beat for a lift, carry, acrobatic move or foreshortened overlap. Multiple tracked holders also trigger it automatically. Run `tools/prop_views.py "$ed" "$panel" --skeleton` with Blender Python. Inspect the color-coded skeleton and alternate views alongside the lit pose. Check neck, spine, shoulders, hips, knees and feet before following the hands. Use camera depth in skeleton.json to resolve overlap. Rigs use the studio bone convention. A series may supply additional projected figures through staging.extra_chains. For a passive figure with no rig check the set mesh as well.
+
+Write the pose read in `handling.skeleton` and name any natural occlusion. The blind reader must first use only the actual ink and record `support_read` with status `clear` or `uncertain` and evidence. The staging reviewer separately traces the finished bodies, compares the ink to the reference and supplies a fresh `handling.skeleton`. An unclear support goes back for inspection. Never infer a successful drawing from the Blender projection.

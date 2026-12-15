@@ -6,6 +6,7 @@ from urllib.parse import quote
 import identity
 import locations
 import proof_state
+import prop_review
 from series import review_rules
 from scene_review import (
     ARCHIVE,
@@ -44,6 +45,7 @@ def roles(packet):
             "match, mismatch or uncertain. Include fields with one visual observation "
             "or occlusion reason per current field. Give repair and retest for each non-match."
         )
+        roles["staging"] += " " + prop_review.TASK + " When trace_required, add an independent full-body reading of the ink in handling.skeleton."
     if "direction" not in packet["frames"][packet["panel"]]:
         del roles["director"]
     if review_rules:
@@ -98,6 +100,8 @@ def read_report(base, role, packet):
         raise TypeError(
             f"{role} must list findings or record an empty list after inspection."
         )
+    if role == "staging" and "continuity" in packet:
+        list(prop_review.ink(packet["continuity"], report.get("handling")))
     if role == "staging" and review_rules:
         review_rules.review_staging(report, frame, check_fields)
     for n, item in enumerate(report["findings"], 1):
@@ -381,6 +385,8 @@ def decision(issue, packet):
             == record["census"]["reader"].strip().casefold()
         ):
             raise ValueError("The blind cast reader cannot judge the same panel")
+        for route, repair in prop_review.ink(record, reports["staging"]["handling"]):
+            by_route[route].append({"repair": repair})
         for route, repair in proof_state.compare(
             record, reports["staging"].get("characters")
         ):
