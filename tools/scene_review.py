@@ -498,20 +498,20 @@ def movement_notes(frames):
     }
 
 
-def board(issue, name):
-    require_script(issue)
-    folder = scene_folder(issue, name)
-    frames, digest = gather(issue, folder, index(issue))
-    path = folder / "board.jpg"
-    review = folder / "review.json"
-    if review.exists() or path.exists():
-        raise ValueError(f"Preserve {folder} board and review before reblocking")
+def render_board(frames, path):
     voice = STYLE.get("fonts", {}).get("Voice")
+    if voice:
+        font = ROOT / voice
+    else:
+        from importlib.resources import files
+
+        font = files("reportlab").joinpath("fonts/VeraBd.ttf")
     palette = STYLE.get("palette", {})
     args = [
         "magick",
         "montage",
-        *(["-font", str(ROOT / voice)] if voice else []),
+        "-font",
+        str(font),
         "-pointsize",
         "18",
         "-fill",
@@ -542,6 +542,17 @@ def board(issue, name):
         ],
         check=True,
     )
+
+
+def board(issue, name):
+    require_script(issue)
+    folder = scene_folder(issue, name)
+    frames, digest = gather(issue, folder, index(issue))
+    path = folder / "board.jpg"
+    review = folder / "review.json"
+    if review.exists() or path.exists():
+        raise ValueError(f"Preserve {folder} board and review before reblocking")
+    render_board(frames, path)
     create(
         review,
         {

@@ -21,7 +21,7 @@ class ScriptTest(unittest.TestCase):
             with self.assertRaisesRegex(ValueError, "Story.md"):
                 require_script(issue)
             (issue / "Story.md").write_text(
-                STORY.replace("Rain.", "Replace these instructions")
+                (Path(__file__).resolve().parents[1] / "starter/Story.md").read_text()
             )
             with self.assertRaisesRegex(ValueError, "template"):
                 present(issue)

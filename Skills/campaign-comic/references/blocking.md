@@ -22,7 +22,7 @@ Resolve the [cast and visual references](identity.md#before-painting) before sta
 
 Follow the [rigid geometry pass](geometry.md) for campaign-designated features. Inspect the projected layer and final drawing.
 
-Read Issue guide.md under Staging a panel and the series posing guide. All paths in the plan are relative to the issue directory. Use fresh filenames for new shots. Run commands from the comic root.
+Check the series direction for posing conventions and any additional staging requirements. All paths in the plan are relative to the issue directory. Use fresh filenames for new shots. Run commands from the comic root.
 
 1. **Map the space.** Establish geography using the DM’s descriptions, current handouts and already revealed references. Mark the origin, camera side, fixed landmarks, paths, bright sources and sightlines. Use the [location card and pinned 3D set](locations.md) or build a simple registered proxy before proceeding. Sketch a floor plan when movement or sightlines are ambiguous. Mark which details are estimates. Preserve the last shot’s exit state.
 2. **Direct the scene.** Declare each visible cast member in `identity_cast` before the shot files exist. Use `none` on an empty shot. Set ed to the issue directory. Set `first_panel` and `next_panel` to actual IDs in reading order. The scene can span pages. Keep all beats of a continuous action together.
@@ -40,7 +40,7 @@ python3 tools/comic.py direct "$ed" arrival
 ```
 
 3. **Block the action.** Copy the closest shot specification from the series examples or an approved scene. Set the current evidence, cast, camera, limb poses and prop states in each new JSON. Point each shot_file at its JSON. Use the pinned master, matching costume views and prop assets. For visible hand action identify the supporting and acting sides from the performer’s perspective. Stage the start, release/contact, reaction and end as needed. Use one set across cuts. Avoid arbitrary left/right swaps. Show or motivate a crossing. Distinguish light sources, trajectories, foreground occlusion and spaces between objects. Every visible actor must be in the 3D shot, including silent panels, background silhouettes and details of a hand or neck. Stage the owning body even if the final crop hides most of it. Supplement fixed fingers or cloth with a close study. Render empty establishing shots with the same set. Reserve rough-only inserts for an isolated object, handout or black frame.
-4. **Render before art.** Use the Python environment with bpy from requirements-staging.txt. Stage runs each missing shot in a fresh process and assembles a labeled board. For renders already produced by block_panel.py, use board instead. Keep the JSON, PNG and .render.json together. A changed shot needs a fresh version. All new scenes start pending.
+4. **Render before art.** Use the [Blender environment](../../../runtime/README.md) pinned by `runtime/blender.lock`. Stage runs each missing shot in a fresh process and assembles a labeled board. For renders already produced by block_panel.py, use board instead. Keep the JSON, PNG and .render.json together. A changed shot needs a fresh version. All new scenes start pending.
 
 ```sh
 python3 tools/comic.py stage "$ed" arrival --python "$blender_python"

@@ -17,7 +17,19 @@ python3 Studio/tools/comic.py --help
 
 Use a new directory for each issue. Keep working art and drafts outside public Git history. Record your cast in `Campaign/Identity.json`, your visual and editorial decisions in `Campaign/Direction.md`, and your production choices in `Campaign/production.json`. See the [configuration guide](tools/README.md) before adding custom model checks.
 
-For script review, use a `Story.md` with a title, a `## Reading draft` section and numbered headings such as `### 1 · The station`. Follow the [approval procedure](Skills/campaign-comic/references/story.md#user-sign-off). Use the same Studio-relative issue directory on every machine so the approval digest stays valid.
+Copy the [starter files](starter/) into your first issue. Replace the template instructions with the story before presenting the draft.
+
+```sh
+cd Studio
+mkdir -p Issues/Pilot
+cp starter/Story.md starter/panels.tsv Issues/Pilot/
+```
+
+Run `python3 tools/comic.py script Issues/Pilot present` after writing the draft. Follow the [approval procedure](Skills/campaign-comic/references/story.md#user-sign-off). Use the same Studio-relative issue directory on every machine so the approval digest stays valid.
+
+### Inputs for a lettered proof
+
+After script approval and art review, place the full artwork in `Art/01.png` inside the issue. Store its lettering as a JSON array in `Lettering/01.json` with records such as `["Caption", "One train left.", 220, 80, 22]`. The fields are the role, exact script text, center x, center y and type size. For speech, append the two tail coordinates. Set `inserts.json` to `{}` for a page with no extra art layers. Repeat the numbered files per page. Use the [lettering environment](runtime/README.md) to run `python3 tools/letter_issue.py Issues/Pilot proof.pdf 01` from Studio. Keep the proof private. See [proof review](Skills/campaign-comic/references/proof.md) for the full delivery checks.
 
 ## Work on an existing comic
 

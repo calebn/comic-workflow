@@ -99,6 +99,16 @@ assert geometry.requirements(issue, {"S08-001": {"shot_file": "unused"}}) == {}
 """)
         self.assertIn(b"North & South", (self.studio / "result.pdf").read_bytes())
 
+    def test_board_without_a_project_font(self):
+        Image.new("RGB", (520, 340), "navy").save(self.studio / "frame.png")
+        self.run_tools("""
+from scene_review import render_board
+render_board([("S08-001", "frame.png", {"page": 1, "panel": 1, "elapsed": "00:05"})], "board.jpg")
+""")
+        with Image.open(self.studio / "board.jpg") as board:
+            self.assertGreater(board.height, 340)
+            self.assertGreater(board.convert("L").getextrema()[1], 200)
+
     def test_only_declared_history_bypasses_new_script_approval(self):
         self.configure(
             archives={"Issues/Pilot": "proofs"}, examples=["Examples/Station"]

@@ -11,7 +11,7 @@ Start with [a title and a reader slug](../README.md#start-another-comic). These 
 | `title`, `author`, `creator` | Series and PDF credits. The gallery escapes the series title for HTML. |
 | `reader_slug` | One lowercase route segment for the optional panel reader. Use letters, digits and internal hyphens. |
 | `portrait_prefix` | Prefer the first reference under this prefix. Otherwise the first reference is the portrait. |
-| `fonts` | Map `Voice`, `Story` and `Impact` to TrueType files relative to Studio. Omitted roles use built-in fonts. |
+| `fonts` | Map `Voice`, `Story` and `Impact` to TrueType files relative to Studio. Omitted roles use built-in fonts. Boards use the Voice font or ReportLab’s bundled Vera Bold. |
 | `palette` | Hex colors for `ink`, `paper`, `accent`, `caption`, `plaque`, `border`, `outline` and `board`. |
 | `labels`, `in_art` | Extra lettering roles that render as labels and roles permitted to appear in the illustration without coordinates. |
 | `label_phrases` | Map an exact phrase to its display role for existing lettering records. Prefer an explicit role for new lettering. |
@@ -38,7 +38,7 @@ Keep these modules importable without Blender. Raise a descriptive `ValueError` 
 
 ## Verification
 
-Run the standalone suite with Python 3.12 and [uv](https://docs.astral.sh/uv/). The series test creates a separate comic in a temporary checkout, renders a PDF, and checks that the cast, lettering and approval exceptions stay local.
+Run the standalone suite with ImageMagick 7, Python 3.12 and [uv](https://docs.astral.sh/uv/). The series test creates a separate comic in a temporary checkout, renders a PDF, and checks that the cast, lettering and approval exceptions stay local.
 
 ```sh
 uv venv --python 3.12 .venv

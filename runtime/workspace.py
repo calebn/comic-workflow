@@ -257,10 +257,6 @@ def main(studio, args):
     if action == "setup":
         install(studio, "assets", "3.12")
         install(studio, "lettering", "3.12")
-        for name in ("Issue guide.md", "Templates"):
-            dest = studio / name
-            if not dest.exists():
-                dest.symlink_to(Path("..") / name)
     if action in ("setup", "restore"):
         restore(studio, storage)
         doctor(studio, config)
