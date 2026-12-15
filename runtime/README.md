@@ -14,11 +14,11 @@ The smoke check renders a page into a temporary directory and compares it pixel-
 Blender staging uses a separate Python 3.13 environment. Its lock targets Apple Silicon macOS; resolve a platform-specific lock for other platforms. It is large and independent of the lettering environment:
 
 ```sh
-uv venv --python 3.13 .venv-blender
+uv venv --python cpython-3.13-macos-aarch64-none .venv-blender
 uv pip sync --python .venv-blender/bin/python --require-hashes runtime/blender.lock
 ```
 
-The `.in` files declare direct pins; regenerate locks with `uv pip compile --generate-hashes`, specifying the Python version and platform used by the existing lock. Blender staging is not verified by the lettering smoke check.
+The `.in` files declare direct pins; regenerate locks with `uv pip compile --generate-hashes`, specifying the Python version and platform used by the existing lock. The campaign launcher requests native Apple Silicon Python even when uv runs under Rosetta. If an earlier failed install left an Intel environment, move Studio/.blender aside and run `./comic blender` again. Both that command and `./comic doctor` check that the interpreter can actually load Blender. Run a blocking shot separately to verify the renderer.
 
 ## Asset transfer
 

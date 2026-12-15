@@ -210,6 +210,18 @@ def install(studio, name, version):
     )
 
 
+def blender_ready(studio):
+    python = studio / ".blender/bin/python"
+    if not python.is_file():
+        return False
+    result = subprocess.run(
+        [python, "-I", "-B", "-c", "import bpy; print(bpy.app.version_string)"],
+        cwd=studio,
+        capture_output=True,
+    )
+    return result.returncode == 0 and bool(result.stdout.strip())
+
+
 def doctor(studio, config):
     check_profiles(studio)
     edition = studio / config["edition"]
@@ -227,7 +239,7 @@ def doctor(studio, config):
     print(
         "Blender environment:",
         "installed"
-        if (studio / ".blender/bin/python").is_file()
+        if blender_ready(studio)
         else "optional, run ./comic blender",
     )
 
@@ -258,7 +270,9 @@ def main(studio, args):
     elif action == "doctor":
         doctor(studio, config)
     elif action == "blender":
-        install(studio, "blender", "3.13")
+        install(studio, "blender", "cpython-3.13-macos-aarch64-none")
+        if not blender_ready(studio):
+            raise ValueError("Blender import failed. Check the Apple Silicon runtime.")
     elif action == "proof":
         run(
             [

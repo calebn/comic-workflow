@@ -30,6 +30,26 @@ class WorkspaceTest(unittest.TestCase):
             "service": "test",
         }
 
+    def test_blender_requires_native_python_and_a_working_import(self):
+        (self.campaign / "production.json").write_text(json.dumps({"storage": self.storage}))
+        with patch.object(ws, "install") as install:
+            with self.assertRaisesRegex(ValueError, "Blender import failed"):
+                ws.main(self.studio, ["blender"])
+            install.assert_called_once_with(
+                self.studio, "blender", "cpython-3.13-macos-aarch64-none"
+            )
+
+    def test_empty_blender_environment_is_not_ready(self):
+        python = self.studio / ".blender/bin/python"
+        python.parent.mkdir(parents=True)
+        python.touch()
+        with patch.object(ws.subprocess, "run") as probe:
+            probe.return_value.returncode = 1
+            self.assertFalse(ws.blender_ready(self.studio))
+            probe.return_value.returncode = 0
+            probe.return_value.stdout = b"5.1.2"
+            self.assertTrue(ws.blender_ready(self.studio))
+
     def test_changed_pointer_cannot_be_lost_on_restore(self):
         with patch.object(ws, "dvc"):
             ws.restore(self.studio, self.storage)
