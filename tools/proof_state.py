@@ -3,6 +3,8 @@ import subprocess
 
 import character_state
 import identity
+import pose_review
+import prop_review
 from scene_review import (
     check_fields,
     check_pass,
@@ -38,6 +40,8 @@ def briefs(issue, rows, keys):
         brief = {
             "panel": key,
             **panels[key],
+            "prop_views": prop_review.views(issue, key, shot),
+            "holders": prop_review.expected(panels[key]["marks"]),
             "line": rows[key]["scene_or_line"],
             "reference": os.path.relpath(image, issue.resolve()),
             "render": sha(image),
@@ -46,6 +50,11 @@ def briefs(issue, rows, keys):
             "handoff": board["handoff"],
             "identity": identity.source(profiles, refs),
         }
+        check = pose_review.preflight(issue, rows, key, beats[key][1])
+        if check:
+            brief["pose_check"] = check
+        if check or beats[key][1].get("trace_required") or len(set(brief["holders"].values())) > 1:
+            brief["trace_required"] = True
         yield key, brief
 
 
@@ -76,6 +85,10 @@ def proof(issue, brief, prepare=False):
                 "supervisor": "",
                 "silent": "",
                 "continuity": "",
+                "handling": {
+                    **prop_review.template(brief.get("holders", {})),
+                    **pose_review.template(brief),
+                },
                 "actors": dict.fromkeys(brief["visible"], ""),
             },
         )
@@ -86,6 +99,12 @@ def proof(issue, brief, prepare=False):
     if prepare:
         return {
             "brief": brief,
+            "prop_check": prop_review.TASK + (
+                " Record handling.skeleton from head through both feet, including concealed joints. "
+                "Complete each seeded pose and comparison. Reblock faults. For a false alarm give "
+                "the exact alternate view path and specific visual evidence under exceptions."
+                if brief.get("trace_required") else ""
+            ),
             "profiles": identity.select(brief["visible"], key),
             "image": str(image),
             "review": str(path),
@@ -101,7 +120,8 @@ def proof(issue, brief, prepare=False):
     if not isinstance(actors, dict) or actors.keys() != brief["visible"].keys():
         raise ValueError(f"{key} review each visible actor on the rough")
     check_fields(actors, brief["visible"], f"{key} rough")
-    return {"brief": brief, "clearance": fingerprint(record)}
+    handling = prop_review.clearance(brief, record.get("handling"))
+    return {"brief": brief, "clearance": fingerprint(record), "handling": handling}
 
 
 def census(issue, key, prepare=False):
@@ -123,7 +143,7 @@ def census(issue, key, prepare=False):
         return {
             "image": str(clean),
             "report": str(path),
-            "task": "Read only the clean art. List each visible party member or VI in observed with visual evidence. Include fragments and reflections. List uncertain figures in uncertain, or [] if none.",
+            "task": "Read only the clean art. List each visible character in observed with visual evidence. Include fragments and reflections. List uncertain figures in uncertain, or [] if none. Independently trace every visible body and each support from the ink. Record support_read with status clear or uncertain and visual evidence under evidence.",
         }
     if not path.exists():
         raise ValueError(
@@ -165,6 +185,8 @@ def compare(record, observations):
     key = record["brief"]["panel"]
     cast = record["brief"]["visible"].keys()
     yield from discrepancies(key, cast, record["census"])
+    if record["brief"].get("trace_required"):
+        yield from prop_review.blind_read(key, record["census"])
     if not isinstance(observations, dict) or observations.keys() != cast:
         yield (
             "inspect",

@@ -8,7 +8,7 @@ Add the shared lights to the edition's `Photography/plan.json`. Define each sour
 
 Set an exposure for each lighting state. Set the location's `depth` to the near and far distance in Blender units. Set a tighter range in `depth_overrides` for a close shot whose planes cluster in the location range. Add each required panel to `shots` with its lighting intent. The unfiltered commands process those entries in reading order. You can also request an individual posed panel from a registered location with `--panel`. The reading order comes from `panels.tsv`, including inserted IDs.
 
-Trace every source whose state changes. For example, keep a lantern by its post through a lightning flash and let window light enter only after a curtain opens.
+Track persistent light sources across transient changes. Tie each source to the relevant set state.
 
 ## Render and review
 
@@ -20,7 +20,7 @@ Trace every source whose state changes. For example, keep a lantern by its post 
    python3 tools/photography.py packet "$EDITION"
    ```
 
-2. Inspect each frame's three PNGs and the neighboring states in the packet. `neutral.png` is a gray studio view of the pose and contacts. `lit.png` keeps the set materials and uses the specified sources. `depth.png` maps the camera distance from near white to far black. Empty space and anything beyond the far distance are black. The blackout panel can have a black lit guide with readable neutral and depth passes. All three use the indexed pose, camera and aspect ratio. The renderer opens the posed file and writes the guides without saving any changes to the pose.
+2. Inspect each frame's three PNGs and the neighboring states in the packet. `neutral.png` is a gray studio view of the pose and contacts. `lit.png` keeps the set materials and uses the specified sources. `depth.png` maps the camera distance from near white to far black. Empty space and anything beyond the far distance are black. A shot with every source off can have a black lit guide with readable neutral and depth passes. All three use the indexed pose, camera and aspect ratio. The renderer opens the posed file and writes the guides without saving any changes to the pose.
 
 3. Ask a reviewer other than the lighting author to inspect the guides. Use the `guide.snapshot` in the packet. Record where each source strikes, where the cast shadows land, how the panel reads in value at thumbnail size, which forms overlap, and whether the source state matches the neighboring views. Record observed evidence for each field. If the guide misses the beat, record the repair and retest, correct the pose or lighting plan and generate a new packet.
 

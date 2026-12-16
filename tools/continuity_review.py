@@ -7,7 +7,8 @@ import re
 from pathlib import Path
 
 import identity
-from scene_review import ARCHIVE, ART, FIRST, check_fields, load
+from scene_review import ARCHIVE, ART, check_fields, load
+from series import PROOF_ARCHIVE
 
 
 def proof_hash(issue, page):
@@ -41,7 +42,7 @@ def proof_hash(issue, page):
 
 
 def archived_proofs(issue):
-    if issue.resolve() == FIRST / "Edition 2":
+    if issue.resolve() in PROOF_ARCHIVE:
         return load(issue / "Archived proofs.json")
     return {}
 

@@ -1,12 +1,12 @@
-# Export an issue for PsychoReader
+# Export an issue for a panel reader
 
-Use the finished lettered pages for public export. Keep PDFs as private proofs and use [private staging](preview.md) for work-in-progress reviews. Get explicit approval before publishing.
+Use this exporter if the campaign publishes to a compatible panel reader. Export from the finished lettered pages. Keep PDFs as private proofs and use [private staging](preview.md) for work-in-progress reviews. Get explicit approval before publishing.
 
 ## Prepare the pages
 
 1. Complete [proof and delivery](proof.md) through the issue check. Confirm the title, spoiler cutoff and next unused issue number in the site's catalog. Use the finished lettered PNGs in `Pages/01.png` onward. Check for identifying details in the art before public release.
 2. Measure each gutter on the 1024 × 1536 lettered proof. Keep each clean panel at its original resolution in the editable composition, with at least 2,048 pixels on the long edge after cropping for new work. Store one array per page in `reader-layout.json`, using the reader layout format. Each row gives its bottom Y, then the X position of every split from left to right. Measure from the top left in pixels. For example, `[[400, 512], [1536]]` places two panels above a full-width panel. End on the page height. Match the reading order in `panels.tsv`. If a layout cannot be expressed in rows, extend the format and its tests before exporting.
-3. Run the exporter in the private repo in the Python 3.10+ lettering environment with ReportLab, Poppler (pdftoppm) and ImageMagick 7. Replace the example edition, number and staging path for each new release. Use a fresh directory for every attempt.
+3. Run the exporter from Studio in the Python 3.12 lettering environment with ReportLab, Poppler (pdftoppm) and ImageMagick 7. Replace the example edition, number and staging path for each new release. Use a fresh directory for every attempt.
 
 ```sh
 ed="Issues/001 - Example/Edition 1"

@@ -1,13 +1,13 @@
 """Independent panel reviews, bound to a specific shot and both neighboring frames."""
 
 from html import escape
-from math import isfinite
 from urllib.parse import quote
 
 import identity
 import locations
 import proof_state
-from costume import shield
+import prop_review
+from series import review_rules
 from scene_review import (
     ARCHIVE,
     callbacks,
@@ -45,21 +45,16 @@ def roles(packet):
             "match, mismatch or uncertain. Include fields with one visual observation "
             "or occlusion reason per current field. Give repair and retest for each non-match."
         )
+        roles["staging"] += " " + prop_review.TASK + (
+            " When trace_required, add an independent full-body reading of the ink in handling.skeleton."
+            " For each pose_check actor trace head, spine, shoulders, arms, hips, knees and"
+            " feet in handling.poses[name]. Verify load paths and any rough exceptions in the ink."
+        )
     if "direction" not in packet["frames"][packet["panel"]]:
         del roles["director"]
-    if "shield" in packet["frames"][packet["panel"]]:
-        roles["staging"] += (
-            " Compare Regnor’s shield with the projected view. Record shield.state, "
-            "shield.visibility (visible, hidden or mismatch) and shield.evidence. "
-            "For hidden identify the occluder or frame edge. For mismatch file a finding. "
-            "For visible include shield.scale with landmarks, guide_px and ink_px. "
-            "Register the guide on the body before measuring the same rim span in "
-            "both. For a cropped rim use partial with the occluder and contact point. "
-            "For visible record surface as front, reverse or edge and observations. "
-            "Front: profile, rim, field, emblem, starburst and handedness. Compare thumb and pinkie with Regnor’s handedness guide. Record any occlusion. Describe the broad arch, worn brass rivets, navy scuffs, upright gauntlet and one eye. Restore missing rays behind the hand only. "
-            "Reverse: plain back without rays. Edge: name the occlusion. "
-            "For visible stowed record stowed_contact with edge, shadow, folds. Show raised thickness outside cloak, "
-            "contact shadow and folds passing behind. Repair any mismatch."
+    if review_rules:
+        roles["staging"] += review_rules.staging_prompt(
+            packet["frames"][packet["panel"]]
         )
     if packet.get("callbacks"):
         roles["staging"] += (
@@ -67,61 +62,6 @@ def roles(packet):
             "400px and full size. Answer each question in callbacks by earlier ID."
         )
     return roles
-
-
-def check_shield_review(report, expected):
-    note = report.get("shield")
-    if not isinstance(note, dict) or note.get("state") != expected:
-        raise ValueError(f"Compare Regnor’s shield with the blocked {expected} state")
-    check_fields(note, ("evidence",), "Regnor’s shield")
-    if note.get("visibility") not in ("visible", "hidden", "mismatch"):
-        raise ValueError("Record shield visibility as visible, hidden or mismatch")
-    if note["visibility"] == "visible":
-        surface = note.get("surface")
-        fields = {
-            "front": ("profile", "rim", "field", "emblem", "starburst", "handedness"),
-            "reverse": ("back",),
-            "edge": ("occlusion",),
-        }
-        if not isinstance(surface, str) or surface not in fields:
-            raise ValueError("Name shield surface as front, reverse or edge")
-        observations = note.get("observations")
-        if not isinstance(observations, dict):
-            raise ValueError("Record shield surface observations")
-        check_fields(observations, fields[surface], "shield surface")
-        if expected == "stowed":
-            contact = note.get("stowed_contact")
-            if not isinstance(contact, dict):
-                raise ValueError(
-                    "Record stowed_contact above the cloak with edge, shadow and folds"
-                )
-            check_fields(contact, ("edge", "shadow", "folds"), "stowed_contact")
-        scale = note.get("scale")
-        if not isinstance(scale, dict):
-            raise ValueError("Measure shield scale against the registered body")
-        if "partial" in scale:
-            check_fields(scale, ("partial",), "shield occlusion")
-            if "ink_px" in scale or "guide_px" in scale:
-                raise ValueError("Choose a measured span or partial occlusion")
-        else:
-            check_fields(scale, ("landmarks",), "shield scale")
-            guide, ink = scale.get("guide_px"), scale.get("ink_px")
-            for span in (guide, ink):
-                if type(span) not in (float, int) or not isfinite(span) or span <= 0:
-                    raise ValueError(
-                        "Measure positive guide_px and ink_px on the same printed scale"
-                    )
-            if not 0.9 <= ink / guide <= 1.1:
-                raise ValueError(
-                    "Shield scale differs by over 10%. Record mismatch with a repair or recheck the body registration"
-                )
-    if note["visibility"] == "mismatch" and not any(
-        isinstance(item, dict) and item.get("prop") == "shield"
-        for item in report["findings"]
-    ):
-        raise ValueError(
-            "Describe the shield repair in a finding with prop set to shield"
-        )
 
 
 def read_report(base, role, packet):
@@ -164,8 +104,10 @@ def read_report(base, role, packet):
         raise TypeError(
             f"{role} must list findings or record an empty list after inspection."
         )
-    if role == "staging" and "shield" in frame:
-        check_shield_review(report, frame["shield"]["state"])
+    if role == "staging" and "continuity" in packet:
+        list(prop_review.ink(packet["continuity"], report.get("handling")))
+    if role == "staging" and review_rules:
+        review_rules.review_staging(report, frame, check_fields)
     for n, item in enumerate(report["findings"], 1):
         if not isinstance(item, dict):
             raise TypeError(f"{role}-{n} must record evidence and a repair.")
@@ -240,9 +182,8 @@ def snapshot(issue, key, rows, cache):
             name = plan["space"]
             spec = load(shot) if row["shot_file"] else {}
             view["direction"] = direction(plan, beat, spec.get("cast", {}))
-            if "Regnor" in spec.get("cast", {}):
-                carry, mark = shield(spec["cast"]["Regnor"])
-                view["shield"] = {"state": carry, "mark": mark}
+            if review_rules:
+                view.update(review_rules.frame_details(spec))
             state = locations.state(name, card, spec, beat)
             view["location"] = {"name": name, "card": card, "state": state}
         clean = issue / "Panels" / other / "clean.png"
@@ -300,12 +241,9 @@ def preview(base, packet):
         f"<p>{escape(key)} · {escape(question)}</p>"
         for key, question in packet.get("callbacks", {}).items()
     )
-    if "shield" in frames[target]:
-        prop = frames[target]["shield"]
-        label = prop["state"]
-        if prop["mark"] is not None:
-            label += " at " + str(prop["mark"])
-        questions += f"<p>Regnor’s shield · {escape(label)}</p>"
+    detail = review_rules.review_label(frames[target]) if review_rules else None
+    if detail:
+        questions += f"<p>{escape(detail)}</p>"
         comparisons.append(
             image(
                 frames[target]["row"]["shot_file"][:-5] + ".png",
@@ -451,6 +389,8 @@ def decision(issue, packet):
             == record["census"]["reader"].strip().casefold()
         ):
             raise ValueError("The blind cast reader cannot judge the same panel")
+        for route, repair in prop_review.ink(record, reports["staging"]["handling"]):
+            by_route[route].append({"repair": repair})
         for route, repair in proof_state.compare(
             record, reports["staging"].get("characters")
         ):

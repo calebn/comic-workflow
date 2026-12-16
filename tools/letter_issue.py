@@ -7,17 +7,20 @@ from pathlib import Path
 
 from balloon_geometry import balloon_path, check_geometry
 from script_review import require_script
+from series import ARCHIVE_STORIES, ROOT, STYLE
 
-ROOT = Path(__file__).resolve().parents[1]
-FONTS = {"Voice": "Kalam-Bold", "Story": "IMFeENrm28P", "Impact": "Bangers-Regular"}
-INK = "#1a1111"
-PAPER = "#fffae9"
-GOLD = "#ffe1a0"
+FONTS = STYLE.get("fonts", {})
+LABEL_PHRASES = STYLE.get("label_phrases", {})
+PALETTE = STYLE.get("palette", {})
+INK = PALETTE.get("ink", "#171717")
+PAPER = PALETTE.get("paper", "#ffffff")
+ACCENT = PALETTE.get("accent", PAPER)
+LABELS = {"Title", "Series", "Plaque", "End", *STYLE.get("labels", [])}
+IN_ART = set(STYLE.get("in_art", []))
 
 
 def story_path(issue):
-    local = issue / "Story.md"
-    return local if local.is_file() else issue.parent / "Story revision.md"
+    return ARCHIVE_STORIES.get(issue.resolve(), issue / "Story.md")
 
 
 def lines_from_draft(path):
@@ -38,17 +41,9 @@ def lettering_layout(item):
     from reportlab.pdfbase import pdfmetrics
 
     who, phrase, x, y, size, *tip = item
-    caption = who == "Caption" and phrase != "Five hours left."
+    caption = who == "Caption" and phrase not in LABEL_PHRASES
     effect = who == "FX"
-    label = phrase == "Five hours left." or who in (
-        "Title",
-        "Series",
-        "Plaque",
-        "On the wall",
-        "End",
-        "Stitching",
-        "Note",
-    )
+    label = phrase in LABEL_PHRASES or who in LABELS
     font = "Story" if caption or label else "Impact" if effect else "Voice"
     words = phrase if caption or label else phrase.upper()
     lines = words.split("|")
@@ -83,22 +78,24 @@ def lettering(c, item):
         c.setFillColor(HexColor(INK))
         c.rect(-a + 3, -b - 4, 2 * a, 2 * b, stroke=0, fill=1)
         c.setLineWidth(3.5)
-        c.setFillColor(HexColor("#f6dfb0" if who == "Caption" else "#d8ad66"))
+        c.setFillColor(
+            HexColor(PALETTE.get("caption" if who == "Caption" else "plaque", PAPER))
+        )
         c.setStrokeColor(HexColor(INK))
         c.rect(-a, -b, 2 * a, 2 * b, stroke=1, fill=1)
         c.setLineWidth(0.8)
-        c.setStrokeColor(HexColor("#88552f"))
+        c.setStrokeColor(HexColor(PALETTE.get("border", INK)))
         c.rect(-a + 5, -b + 5, 2 * a - 10, 2 * b - 10, stroke=1)
     elif kind == "text":
-        if phrase == "Five hours left.":
-            who = "End"
+        if phrase in LABEL_PHRASES:
+            who = LABEL_PHRASES[phrase]
         if tip:
             c.rotate(tip[0])
         fill = {
-            "Series": GOLD,
-            "End": GOLD,
+            "Series": ACCENT,
+            "End": ACCENT,
             "Title": PAPER,
-            "FX": GOLD,
+            "FX": ACCENT,
         }.get(who, INK)
     else:
         c.setFillColor(HexColor(PAPER))
@@ -119,7 +116,7 @@ def lettering(c, item):
             c.drawCentredString(0, by, line, mode=3)
             continue
         if effect or who in ("Title", "Series", "End"):
-            c.setStrokeColor(HexColor("#130e0f"))
+            c.setStrokeColor(HexColor(PALETTE.get("outline", INK)))
             c.setLineWidth(size * (0.12 if effect else 0.085))
             t = c.beginText(-widths[i] / 2, by)
             t.setFont(font, size)
@@ -143,7 +140,7 @@ def validate(spec, expected, page):
             f"Page {page} disagrees with the script: {spoken} vs {expected}"
         )
     for item in spec:
-        if len(item) == 2 and item[0] in ("Stitching", "Note"):
+        if len(item) == 2 and item[0] in IN_ART:
             continue
         if len(item) not in (5, 6, 7) or item[4] <= 0:
             raise ValueError(f"Page {page} missing lettering coordinates: {item}")
@@ -176,10 +173,15 @@ def register_fonts():
     from reportlab.pdfbase import pdfmetrics
     from reportlab.pdfbase.ttfonts import TTFont
 
-    for name, file in FONTS.items():
-        pdfmetrics.registerFont(
-            TTFont(name, str(ROOT / "Art/Lettering" / (file + ".ttf")))
-        )
+    for name, fallback in {
+        "Voice": "Helvetica-Bold",
+        "Story": "Times-Roman",
+        "Impact": "Helvetica-Bold",
+    }.items():
+        if name in FONTS:
+            pdfmetrics.registerFont(TTFont(name, str(ROOT / FONTS[name])))
+        else:
+            pdfmetrics.registerFont(pdfmetrics.Font(name, fallback, "WinAnsiEncoding"))
 
 
 def render(issue, pages, output, jpg_dir=None):
@@ -193,13 +195,16 @@ def render(issue, pages, output, jpg_dir=None):
     script = lines_from_draft(story)
     c = Canvas(str(output), pagesize=(512, 768), pageCompression=1, invariant=1)
     title = story.read_text().splitlines()[0].lstrip("# ").split(" · Reading draft")[0]
-    c.setTitle(title + " • The Mists Remember")
-    c.setAuthor("The Daggerford party")
-    c.setCreator("Campaign Comic")
+    series_title = STYLE.get("title", "")
+    c.setTitle(title + (" • " + series_title if series_title else ""))
+    c.setAuthor(STYLE.get("author", ""))
+    c.setCreator(STYLE.get("creator", "Campaign Comic"))
     c.setSubject(issue.name)
     inserts = json.loads((issue / "inserts.json").read_text())
     geometry_path = issue / "Lettering geometry.json"
-    geometry = json.loads(geometry_path.read_text()) if geometry_path.is_file() else None
+    geometry = (
+        json.loads(geometry_path.read_text()) if geometry_path.is_file() else None
+    )
     titles = re.findall(
         r"^### (\d+ · .+)$",
         story.read_text(),
@@ -210,8 +215,7 @@ def render(issue, pages, output, jpg_dir=None):
         validate(spec, script[page], page)
         if geometry is not None:
             shapes = [
-                lettering_layout(item)[:3] if len(item) > 2 else None
-                for item in spec
+                lettering_layout(item)[:3] if len(item) > 2 else None for item in spec
             ]
             check_geometry(page, spec, shapes, geometry[page])
         c.bookmarkPage(page)

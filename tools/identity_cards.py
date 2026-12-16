@@ -7,6 +7,7 @@ from urllib.parse import quote
 
 import identity
 import scene_review
+from series import STYLE
 
 OUTPUT = scene_review.ROOT / "Art/Characters/Identity.html"
 
@@ -27,7 +28,12 @@ def render(records, root, output):
         if not references:
             raise ValueError(f"Identity record for {name} has no references")
         portrait = next(
-            (ref for ref in references if ref.startswith("Art/Sources/")), references[0]
+            (
+                ref
+                for ref in references
+                if ref.startswith(STYLE.get("portrait_prefix", ""))
+            ),
+            references[0],
         )
         hero_url = _url(root, output, portrait)
         gallery = []
@@ -72,6 +78,11 @@ def render(records, root, output):
 
 
 def _page(nav, sections):
+    eyebrow = escape(
+        STYLE.get("title", "") + " · Art direction"
+        if STYLE.get("title")
+        else "Art direction"
+    )
     return (
         """<!doctype html>
 <html lang="en">
@@ -89,7 +100,9 @@ a{color:var(--gold);text-decoration-thickness:1px;text-underline-offset:.18em}a:
 @media(prefers-reduced-motion:reduce){html{scroll-behavior:auto}}
 </style>
 </head>
-<body><div class="wrap" id="top"><header class="masthead"><p class="eyebrow">The Mists Remember · Art direction</p><h1>Character references</h1><p class="intro">Check the visible details against the portrait and the current pose. Record what hides the rest.</p><nav class="index" aria-label="Character index">"""
+<body><div class="wrap" id="top"><header class="masthead"><p class="eyebrow">{eyebrow}</p><h1>Character references</h1><p class="intro">Check the visible details against the portrait and the current pose. Record what hides the rest.</p><nav class="index" aria-label="Character index">""".replace(
+            "{eyebrow}", eyebrow
+        )
         + nav
         + """</nav></header><main>"""
         + sections
