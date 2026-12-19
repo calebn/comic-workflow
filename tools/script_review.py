@@ -77,15 +77,28 @@ def current(issue):
     return folder, version(issue, folder, text)
 
 
-def check_reply(action, reply):
+def check_reply(action, reply, revision_name):
     if not reply or not reply.strip():
         raise ValueError("Record the user's actual reply")
-    if action == "approve" and reply.strip().casefold().rstrip(".!") not in {
+    if action != "approve":
+        return
+    wording = reply.strip().casefold().rstrip(".!").replace("’", "'")
+    approvals = {
         "approve this script",
         "i approve this script",
         "i approve the script",
         "script approved",
-    }:
+        f"approve draft {revision_name}",
+        f"i approve draft {revision_name}",
+        f"i approve draft {revision_name}, let's move forward with production",
+    }
+    ordinals = "first second third fourth fifth sixth seventh eighth ninth tenth".split()
+    number = int(revision_name)
+    if 1 <= number <= len(ordinals):
+        phrase = f"i approve the {ordinals[number - 1]} draft"
+        approvals.add(phrase)
+        approvals.add(phrase + ", let's move on to the 3d models and perspective studies")
+    if wording not in approvals:
         raise ValueError(
             "Ask the user to select ‘Approve this script’ or give revision notes"
         )
@@ -95,7 +108,7 @@ def decide(issue, action, token, reply):
     folder, expected = current(issue)
     if token != expected or action not in ("approve", "revise"):
         raise ValueError("Use the version shown to the user for the current draft")
-    check_reply(action, reply)
+    check_reply(action, reply, folder.name)
     record = {
         "version": token,
         "decision": action,
@@ -121,5 +134,5 @@ def require_script(issue):
     record = json.loads(path.read_text(encoding="utf-8")) if path.exists() else {}
     if record.get("version") != expected or record.get("decision") != "approve":
         raise ValueError("Waiting for explicit user approval of this script revision")
-    check_reply("approve", record.get("reply"))
+    check_reply("approve", record.get("reply"), folder.name)
     return expected

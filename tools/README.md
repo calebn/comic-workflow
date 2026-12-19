@@ -12,6 +12,8 @@ Start with [a title and a reader slug](../README.md#start-another-comic). These 
 | `reader_slug` | One lowercase route segment for the optional panel reader. Use letters, digits and internal hyphens. |
 | `portrait_prefix` | Prefer the first reference under this prefix. Otherwise the first reference is the portrait. |
 | `fonts` | Map `Voice`, `Story` and `Impact` to TrueType files relative to Studio. Omitted roles use built-in fonts. Boards use the Voice font or ReportLab’s bundled Vera Bold. |
+| `introductions` | Map each introduction role to a font and fill. For `Nameplate`, add `echo` and `subtitle_size`. Write the text as `Name\|Role` with a vertical bar between the fields. Use `treatments` keyed by name to override colors, font, caps, edge, rule, rise or slant. |
+| `sound_trails` | Map a Sound phrase to one `[dx, dy, scale, degrees]` entry per word. Offsets start at the lettering position with positive Y down. |
 | `palette` | Hex colors for `ink`, `paper`, `accent`, `caption`, `plaque`, `border`, `outline` and `board`. |
 | `labels`, `in_art` | Extra lettering roles that render as labels and roles permitted to appear in the illustration without coordinates. |
 | `label_phrases` | Map an exact phrase to its display role for existing lettering records. Prefer an explicit role for new lettering. |
@@ -33,6 +35,10 @@ Set `"rules": true` only in a trusted campaign. This loads Python code from `Cam
 | `staging` | [Scene checks](scene_review.py) call `shot_inputs` for model hashes, `render_inputs` for extra receipt fields and `check_transfer` for connected poses. [Positions](positions.py) uses `VARIANTS` and `costume_marks`. [Character state](character_state.py) calls `verify_pose`. |
 | `review` | [Panel review](panel_review.py) adds `frame_details(spec)` to the snapshot, appends `staging_prompt(frame)`, displays `review_label(frame)` and calls `review_staging(report, frame, check_fields)` to validate the observations. |
 | `details` | [Geometry](geometry.py) uses `OWNERS`, `check_cast`, `needs_guide`, `archive_pose`, `assets`, `projection`, `costume_pass`, `renderer` and `check_design` to plan, fingerprint and render rigid features. Keep artist-specific model input files and the approval criteria in the campaign. |
+
+For additional panel reviews, implement `art_tasks(frame)` and `art_cast(row, profiles)` in the review module. The first returns instructions keyed by assigned reviewer role. The second identifies the visible cast. The workflow includes both in the panel snapshot. Validate the reports with `check_art(report, cast, check_fields)` and yield repair routes and findings from `art_repairs(report, cast)`.
+
+For standalone studies, supply initial fields with `standalone_template()` and validate the completed evidence with `check_standalone(notes, check_fields)`. Series without these hooks keep the standard review.
 
 Keep these modules importable without Blender. Raise a descriptive `ValueError` for an invalid shot or an incomplete observation. The model subprocess receives the campaign rules directory on its Python search path. Run it through the stage or geometry command.
 
