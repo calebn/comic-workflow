@@ -246,13 +246,18 @@ def doctor(studio, config):
 
 def main(studio, args):
     os.environ["PYTHONDONTWRITEBYTECODE"] = "1"
-    config = json.loads((studio.parent / "Campaign/production.json").read_text())
     if not args or args[0] in ("help", "-h", "--help"):
         print(
-            "Usage: ./comic setup | restore | doctor | save | blender | proof | ready | preview | run <comic.py arguments>"
+            "Usage: ./comic files [--production] | setup | restore | doctor | save | blender | proof | ready | preview | run <comic.py arguments>"
         )
         return
     action, *rest = args
+    config = json.loads((studio.parent / "Campaign/production.json").read_text())
+    if "storage" not in config:
+        raise ValueError(
+            "This command requires managed storage. For local projects, use "
+            "./comic files or run python3 tools/comic.py --help from Studio."
+        )
     storage = config["storage"]
     if action == "setup":
         install(studio, "assets", "3.12")

@@ -5,6 +5,8 @@ description: Plan, block, illustrate, review or publish a tabletop campaign comi
 
 # Campaign comic
 
+For a new series, follow the [starter](../../README.md#start-another-comic) and [project layout](../../Project%20layout.md). Run `./comic files` from the series root before release. Use `./comic files --production` before moving assets and after saving. For custom launchers use the [direct command](../../Project%20layout.md#check-a-checkout).
+
 Find the hydrated production workspace. Read the series direction document for asset paths and delivery defaults (for example, `../Campaign/Direction.md` from a Studio workspace). Run production commands from that workspace. See [tool setup](../../tools/README.md). Review requests yield findings. Creation and correction requests include production, proofing and local delivery within the requested scope. Publish only when requested.
 
 **Script approval is required.** For new or revised scripts follow [user sign-off](references/story.md#user-sign-off). Present the complete reading draft and stop. Discuss and repeat until the user explicitly approves the current revision. Verify the receipt before automated production. Never infer consent from an initial request, a reviewer or an earlier draft.
