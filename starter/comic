@@ -1,0 +1,12 @@
+#!/bin/sh
+set -eu
+cd "$(dirname "$0")"
+if [ ! -f Studio/runtime/files.py ]; then
+    echo 'Initialize the workflow with git submodule update --init Studio.' >&2
+    exit 1
+fi
+if [ "${1:-}" = files ]; then
+    shift
+    exec python3 -B Studio/runtime/files.py "$@"
+fi
+exec python3 -B Studio/runtime/workspace.py "$@"
