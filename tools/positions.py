@@ -1,14 +1,6 @@
 """Compare the last visible marks of actors and story objects in reading order."""
 
-from costume import shield
-
-VARIANTS = {
-    **dict.fromkeys(
-        ("Scarf worn", "Scarf held", "Scarf flat", "Scarf flying"), "Scarf"
-    ),
-    **dict.fromkeys(("Banner hanging", "Banner flying"), "Banner"),
-    **dict.fromkeys(("Hood up", "Hood down"), "Hood"),
-}
+from series import staging_rules
 
 
 def declared_cast(row, cast):
@@ -41,18 +33,17 @@ def marks(space, shot, beat):
             "position": pose["position"],
             "yaw": pose.get("yaw", 0),
         }
-        if "hat" in pose:
-            result["hat " + name] = pose["hat"]["socket"]
-        if name == "Regnor":
-            state, mark = shield(pose)
-            result["shield"] = [state, space, mark] if mark else state
+    if staging_rules:
+        result.update(staging_rules.costume_marks(space, shot))
     for field, value in shot.get("environment", {}).items():
         result[f"set {space} {field}"] = value
     if "door_angle" in shot:
         result["door " + space] = shot["door_angle"]
     for prop in shot.get("props", []):
         name = prop["name"]
-        track = prop.get("track", VARIANTS.get(name, name))
+        track = prop.get(
+            "track", staging_rules.VARIANTS.get(name, name) if staging_rules else name
+        )
         if not isinstance(track, str) or not track.strip():
             raise ValueError(f"{beat['id']} give {name} a stable track name")
         label = "prop " + track.strip()

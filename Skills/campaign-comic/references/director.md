@@ -14,12 +14,12 @@ Run `plan` as described in [blocking](blocking.md#stage-and-clear-the-scene). Fi
 | `focus` | Name what the eye should find first, then where the reader should look next. Use contrast, gaze, silhouettes and negative space to guide that movement. Reserve the path through the balloons. |
 | `framing` | Choose the point of view, shot size, angle and positions in depth that reveal that instant. Establish distance before a risky crossing. Get close for a tiny change of expression. Keep a wide two-shot when we need to see two actions at once. |
 | `cut` | Explain what carries the reader out of the frame and why the next panel earns its space. Consider a held camera, an answering glance, a sudden change in scale, a silent gutter or a reveal after the page turn. Check the full spread and the one-panel reader. |
-| `acting` | Give every visible actor the three cues below, including listeners, background figures and VI. Use an empty object on a cast-free shot. Keep offscreen voices in the script. |
+| `acting` | Give every visible actor the three cues below, including listeners and background figures. Use an empty object on a cast-free shot. Keep offscreen voices in the script. |
 
 Give each actor a playable action. For “trying to reassure her,” show what the character does to reassure her. Keep directions consistent with the table’s evidence and the character’s voice. A private motive or an unrevealed danger cannot become a visible fact.
 
 - **Eyeline** — Name a specific target and its height relative to the actor. Distinguish head direction from where the eyes land. A glance can move ahead of the shoulders. Describe what hides a face, when eyes close or why someone deliberately avoids eye contact. Never have an actor react before the cue.
-- **Expression** — Choose a telling change in the brow, eyes, mouth or jaw. Read the line in character and try a quieter version. Subtext can contradict the words when the source supports it. For a back view or VI, specify how the silhouette, stillness or movement carries the expression.
+- **Expression** — Choose a telling change in the brow, eyes, mouth or jaw. Read the line in character and try a quieter version. Subtext can contradict the words when the source supports it. For a back view or a character whose face is unreadable, specify how the silhouette, stillness or movement carries the expression.
 - **Pose** — Name the weight-bearing side, line of action, contact and gesture that matter here. Keep the supporting action alive. Offset reactions across the cast. A listener can keep working, wait or look away instead of mirroring the speaker.
 
 Run `python3 tools/comic.py direct "$ed" "$scene"`. Read the result as a sequence beside the script. Fix missing cues before blocking. Translate the direction into camera, actor marks, head angle and pose in Blender. The fixed faces on the proxies cannot express the final performance. Carry the expression and eye notes into the drawing instructions. A successful command checks coverage only.
@@ -31,13 +31,13 @@ On a return to an earlier clue, gesture, object or sound, put a `callbacks` obje
 ```json
 {
   "callbacks": {
-    "S01-143": "Can we recognize the same hoop, children, smock and black tangle of stitches?",
-    "S01-160": "Does the embroidered scene read as a different object from the lace marked K?"
+    "P001": "Can we recognize the envelope from the torn corner?",
+    "P002": "Can we distinguish the sealed envelope from the earlier open one?"
   }
 }
 ```
 
-The example uses the archived second edition’s IDs. Check the index of the edition in progress. Run `direct` to catch unknown, future or self references before posing. Compare the earlier beat and its staging image with the rough. Fix a missing visual cue here. The board depends on the linked render or insert, so changing it reopens the comparison. Record the result with the later panel’s take. During ink review, [the same references follow the panel](identity.md#freeze-the-proof).
+Use the actual earlier IDs from the current edition index. Run `direct` to catch unknown, future or self references before posing. Compare the earlier beat and its staging image with the rough. Fix a missing visual cue here. The board depends on the linked render or insert, so changing it reopens the comparison. Record the result with the later panel’s take. During ink review, [the same references follow the panel](identity.md#freeze-the-proof).
 
 ## Read the board
 
@@ -50,9 +50,3 @@ Record the actual Director reviewer under `director` and one observation per pan
 A fresh Director reviewer joins [parallel review](identity.md#choose-the-reviewers). First show the unlettered art and neighbors without the intended reading. Then compare the read with the brief, script and proof. Record `first_read` in the reviewer’s own words, `rhythm` for timing and the page turn, `page_read` for what can actually be seen on the 400px-wide lettered page, and `performance` keyed by actor name. For each actor describe observed gaze, expression and pose, including occlusion. Use an empty object for an insert. Give every mismatch a finding with a concrete fix and a visible retest.
 
 Send the judge a reblocking recommendation when the choice of shot fails, a redraw when the ink loses the acting, or a lettering repair when the balloon steals the reaction. Preserve intentional restraint. Do not ask for a new angle just for variety.
-
-## Two examples from the party
-
-**The rat.** [Brief](../../../Examples/Gate/Scenes/gate-rat/plan.json) · [Board](../../../Examples/Gate/Scenes/gate-rat/board.jpg) · [Takes](../../../Examples/Gate/Scenes/gate-rat/review.json). Keep the same two-shot. Aethelgard concentrates on the lock. Krustus treats the rat as a serious solution. The small drop of her head under its tail is the joke. A cut to his face would hide her reaction.
-
-**The compliment.** Keep Aethelgard’s cautious landing and Wulfric’s gloved hand moving the door in the same frame. His weight is already going through the doorway while he looks back at her. Let his compliment land over that casual action. With the balloon hidden, the contrast should still be funny.

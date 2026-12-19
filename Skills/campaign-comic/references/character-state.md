@@ -4,27 +4,27 @@ The Script Supervisor owns the state between panels. The Director owns the perfo
 
 ## Record changes once
 
-After a character correction, update the [identity registry](../../../Art/Characters/Identity.json) for enduring features. Add the approved reference there and rebuild the [character cards](../../../Art/Characters/Identity.html) with `python3 tools/identity_cards.py`. Use [Visible props](../../../Art/Models/Visible%20props.md) to distinguish the owner of a keepsake from the character carrying it in a particular issue. Record that story state in the issue and keep the visual rule in the registry. Recheck the new brief before drawing. A screen-side description of a symbol assumes a front view. Follow its projection around a turn.
+After a character correction, update the series identity registry for enduring features. Add the approved reference there and rebuild the character cards with `python3 tools/identity_cards.py`. Check the series prop register for the starting owner and the issue state for the current holder. Record that story state in the issue and keep the visual rule in the registry. Recheck the new brief before drawing. A screen-side description of a symbol assumes a front view. Follow its projection around a turn.
 
 Create `Characters.json` in the edition. Use the following shape.
 
 ```json
 {
   "previous": null,
-  "scenes": {"wind": ["Aethelgard", "Ru", "Wulfric"]},
+  "scenes": {"wind": ["Mara", "Jon"]},
   "changes": {
-    "S01-110": {"Ru": {"scarf": "worn", "source": "Draft 004, S01-110"}},
-    "S01-168": {"Ru": {"scarf": "off", "source": "Draft 004, S01-168"}}
+    "P001": {"Mara": {"letter": "held", "source": "Approved draft, page 1"}},
+    "P002": {"Mara": {"letter": "delivered", "source": "Approved draft, page 2"}}
   }
 }
 ```
 
 - Use `null` for the opening issue. Otherwise give the preceding completed edition’s directory relative to the comic root. Preserve that edition in Git.
 - List the participants in each scene by directory name, including silent companions and offscreen speakers. A scene roster covers the whole sequence. It does not place everyone beside the camera or imply that everyone witnessed a clue.
-- In `panels.tsv`, set `identity_cast` to exactly the visible registered actors, including VI, reflections, fragments and background figures. Use `none` for an empty shot. Match the Blender cast and the Director’s acting cues. Keep appearances distinct from who spoke.
+- In `panels.tsv`, set `identity_cast` to exactly the visible registered actors, including reflections, fragments and background figures. Use `none` for an empty shot. Match the Blender cast and the Director’s acting cues. Keep appearances distinct from who spoke.
 - Record persistent changes on the first panel where they take effect. Give each actor’s change a source, such as a transcript turn, approved correction or staging decision. Use stable field names and nonempty text. A later value replaces that field only. The index sets reading order, even when the panel numbers jump. A cutaway preserves the prior state.
-- Track story-relevant changes such as injuries, wet clothing, an active magical effect, a clue someone learned or a theory they hold. Mark guesses as guesses. Track a unique prop under one owner and name its current holder. Keep transient grip, expression, pose and gaze in the shot and direction. Keep permanent features in [Identity.json](../../../Art/Characters/Identity.json).
-- Use `Ru.scarf` with `worn` or `off`, `Regnor.shield` with `carried`, `raised`, `stowed` or `set-aside`, and `Krustus.hat` with the socket `Head`, `Hand.R`, `Hand.L` or `off`. The check compares these fields with the rig when declared. Review the rest visually.
+- Track story-relevant changes such as injuries, wet clothing, an active magical effect, a clue someone learned or a theory they hold. Mark guesses as guesses. Track a unique prop under one owner and name its current holder. Keep transient grip, expression, pose and gaze in the shot and direction. Keep permanent features in the series identity registry.
+- Use the series field names and values when a series rule checks them against the rig. Inspect all recorded state against the finished artwork.
 
 ## Clear a small proof before spending a final illustration
 
@@ -65,10 +65,10 @@ The staging reviewer compares the finished ink with `continuity.brief` in the ro
 ```json
 {
   "characters": {
-    "Ru": {
+    "Mara": {
       "status": "match",
-      "evidence": "Her raised hand stops at her bare throat.",
-      "fields": {"scarf": "The silk clears her collar."}
+      "evidence": "Her open hand is empty after the delivery.",
+      "fields": {"letter": "Jon holds the envelope at the edge of the frame."}
     }
   }
 }
@@ -79,3 +79,70 @@ Use `uncertain` for another inspection or `mismatch` for a correction. Supply `r
 ## Close the issue
 
 After the complete issue passes, run `python3 tools/comic.py handoff "$ed"`. Commit `Characters.end.json` with the reviewed edition. It records the closing fields and a receipt tied to the index, state and final review. A changed predecessor requires a fresh verified handoff. Preserve the earlier edition before replacing a snapshot.
+
+## Does the pose carry the weight?
+
+The Script Supervisor checks every panel before ink and again on the clean drawing. Read the pose at phone width first. Can you tell what carries the weight? Compare the approved study and adjoining shots. A correct attachment can still leave an object floating, balanced on an implausible surface or crossing the body. Inspect all visible contact, including unregistered characters, shared loads, handoffs and cropped hands. Allow natural occlusion. Do not force a thumb into view or impose a universal angle.
+
+Before running rough on a panel with visible handling, run the following with the pinned Blender Python. This renders two small alternate views of the **same saved pose** in Studies/Handling. It does not move the actors or save over the scene. Inspect the actual support from another angle. If the camera target is far from the hands, rerun with `--focus ACTOR` to center two more views on the character. If both views are blocked, make a clearer study and keep the shot on hold. A changed pose or changed study requires a fresh rough review.
+
+```sh
+.blender/bin/python -B tools/prop_views.py "$ed" "$panel"
+```
+
+Fill in the rough report’s handling section. The form seeds tracked attachments and series requirements. Add other items by stable name, including objects carried by extras. If no one carries anything, leave items empty and describe what the hands are doing in survey. For an obscured object give its holder, status hidden and an occlusion reason. For visible objects record observations like these.
+
+```json
+{
+  "handling": {
+    "survey": "Only Mara carries anything. Her other hand holds the door.",
+    "items": {
+      "prop basket": {
+        "holder": "Mara",
+        "status": "natural",
+        "contact": "The handle rests inside the curled fingers.",
+        "anatomy": "The wrist continues the visible forearm through the cuff.",
+        "weight": "The shoulder dips on the loaded side.",
+        "clearance": "The rim clears the hip as she turns into the doorway.",
+        "view": "The side view shows the far edge below the wrist."
+      }
+    }
+  }
+}
+```
+
+For a shared load or rescue, record each carrier and each brace as a separate item. Follow every shoulder, elbow and wrist to its contact in the shot and a second view. Check which limb passes in front and what actually bears weight. Look for a sag, a compressed fold or another visible effect of the load. Hands merely touching clothing do not establish support. If an occluded limb leaves the action ambiguous, return it to blocking.
+
+At ink review, read the image independently before comparing continuity.handling. Use the same handling structure in staging.json, checking the phone proof and full-size ink instead of repeating view. Confirm which limb supports each object, gravity, wrist and elbow continuity, clearance, shadows and the preceding and following pose. For uncertain or mismatch, record evidence, repair and retest. Include source set to pose for a staging error or ink for drawing drift. An unresolved observation returns to inspection. A faulty pose goes back to blocking. Drift in the artwork goes back to generation. Recheck the replacement against the new evidence before clearing it.
+
+### Whole-body trace
+
+**Director, before staging.** Specify who bears weight and which bodies must remain still. Use the incoming beat in the scene plan. A camera change alone never moves the skeleton. A held pose can refer across cutaways to an earlier shot on the same set.
+
+```json
+{
+  "hold_from": {"Mara": "P001"},
+  "support": {
+    "Mara": {"mode": "both"},
+    "Jon": {"mode": "airborne", "reason": "Mid-leap over the gap before landing."}
+  }
+}
+```
+
+The default expects either foot planted. Use `left`, `right` or `both` for a specific plant, from the performer’s perspective. For `airborne` or `supported` give a reason identifying the action or actual support, such as a bench, wall or another person. This changes only the foot test. Inspect the substitute contact and the load through the supporting body. Use `hold_from` for individual actors. An existing whole-shot `hold` compares the cast with the preceding panel. A locked camera alone allows acting.
+
+**Blender, at stage.** Each humanoid gets a color-coded camera projection, depth coordinates, world joints, sole probes and two alternate views in the private edition under `Studies/Handling`. To refresh a study for an existing pose run the following with the Blender interpreter.
+
+```sh
+"$blender_python" tools/prop_views.py "$ed" "$panel" --skeleton
+```
+
+For additional set figures supply `staging.extra_chains` and set `trace_required` on the beat when there is no standard biped. Inspect passive figures and nonhuman rigs against their own geometry. Keep their body and contact checks in the visual review.
+
+**Script Supervisor, at rough.** Read `brief.pose_check` before approving the proof. Missing or stale evidence requires a new study. For each actor follow the head and neck through the spine and pelvis. Trace both shoulders, elbows, wrists and hands, then both hips, knees, ankles and feet. Check the load, balance and negative space in the shot and side views. Verify hidden joints using depth in `skeleton.json`. A naturally concealed digit or joint can stay concealed. Check the whole body even in a tight crop.
+
+- Fill `handling.skeleton` for the overall action and `handling.poses` by actor. Compare each shared performer on consecutive shots of the same set in `handling.comparisons`, keyed by source panel then actor. Check changes of facing, planted feet, supports and whether the action actually explains the motion.
+- Treat each flag as an instruction to inspect and retest. Correct faults in the rig, restage and repeat rough. A broken declared hold requires reblocking. If the story calls for movement, correct the plan and repeat review.
+- For a demonstrated false alarm, record the exact current angle image path from `brief.prop_views` in `handling.exceptions[flag].view` and a distinct visible explanation in `evidence`. If the view cannot establish clearance, get a closer angle with `--focus` or restage. Never waive an uncertain contact. Changing a study or compared source invalidates the rough.
+
+**Independent readers, at ink.** The blind reader first uses only the actual ink and records `support_read` with status `clear` or `uncertain` and evidence. The staging reviewer separately traces the finished bodies, compares them to the reference and adjacent drawings, and supplies fresh `handling.skeleton` and `handling.poses` observations. Recheck rough exceptions at phone and full size. Route ambiguity to inspection, faulty staging to blocking and drawing drift to regeneration. Repeat on the replacement.

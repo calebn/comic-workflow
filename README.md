@@ -1,33 +1,42 @@
 # Comic workflow
 
-Build a tabletop session into a comic. The workflow starts with a reading draft, records script approval, stages the action in Blender, and checks each panel against its neighbors before lettering.
+Turn a script into a staged, illustrated comic. The tools track approval of each draft, check character and location continuity across panels, prepare review packets, and compare lettered pages with their approved proofs.
 
-[Campaign comic skill](Skills/campaign-comic/SKILL.md) · [Tool reference](tools/README.md) · [Runtime](runtime/README.md) · [The Mists Remember](https://github.com/calebn/the-mists-remember)
+[Project layout](Project%20layout.md) · [Production skill](Skills/campaign-comic/SKILL.md) · [Series settings and rules](tools/README.md) · [Runtime](runtime/README.md)
 
-## Explore the tools
+## Start another comic
 
-From this checkout, use the standard library with Python 3.12 to inspect commands and test the workspace controls.
+Start in a Git repository for the new comic. Give it its own series directory and pin this workflow as `Studio`.
 
 ```sh
-python3 tools/comic.py --help
-python3 -m unittest discover -s runtime
+git submodule add https://github.com/calebn/comic-workflow.git Studio
+cp Studio/starter/comic ./comic
+mkdir -p Campaign
+printf '%s\n' '{"title":"North & South","reader_slug":"north-south"}' > Campaign/style.json
+printf '%s\n' '{"edition":"Issues/Pilot"}' > Campaign/production.json
+./comic files
 ```
 
-See [the standalone tests](tools/README.md) for the preview dependencies. Rendering requires the artwork and models for a campaign. The [remaining campaign-specific checks](tools/README.md#campaign-specific-rules) cover the original cast and earlier editions.
+Use a new directory for each issue. Keep working art and drafts outside public Git history. Record your cast in `Campaign/Identity.json`, your visual and editorial decisions in `Campaign/Direction.md`, and your production choices in `Campaign/production.json`. See the [configuration guide](tools/README.md) before adding custom model checks.
 
-## Work on a campaign
+Copy the [starter files](starter/) into your first issue. Replace the template instructions with the story before presenting the draft.
 
-Clone the campaign repository as your starting point. It pins a revision of this repository as its `Studio` Git submodule. Run `./comic setup` from the campaign root. It installs the locked dependencies, restores the DVC assets and compares a relettered page with its saved proof. For access requirements, see the [campaign setup](https://github.com/calebn/the-mists-remember#production-setup).
+```sh
+mkdir -p Studio/Issues/Pilot
+cp Studio/starter/Story.md Studio/starter/panels.tsv Studio/Issues/Pilot/
+./comic files --production
+```
 
-Work on tools and skills in this repository. Commit the tested code here first. Then update the campaign's Studio revision and verify it against the actual assets. Keep the public release, private working art and historical backups separate.
+Run `(cd Studio && python3 tools/comic.py script Issues/Pilot present)` from the series root after writing the draft. Follow the [approval procedure](Skills/campaign-comic/references/story.md#user-sign-off). Use the same Studio-relative issue directory on every machine so the approval digest stays valid.
 
-| Owner | Files |
-| --- | --- |
-| Workflow Git repository | `tools/`, `Skills/`, `runtime/` |
-| Campaign Git repository | Creative decisions, identity profiles, published pages, templates, production settings, DVC pointers and the Studio revision |
-| Private Space | Versions of `Art/`, `Examples/` and `Issues/` under the production prefix |
-| Local machine | Keychain credentials, environments, DVC cache and temporary preview receipts |
+### Inputs for a lettered proof
 
-## Validate a change
+After script approval and art review, place the full artwork in `Art/01.png` inside the issue. Store its lettering as a JSON array in `Lettering/01.json` with records such as `["Caption", "One train left.", 220, 80, 22]`. The fields are the role, exact script text, center x, center y and type size. For speech, append the two tail coordinates. Set `inserts.json` to `{}` for a page with no extra art layers. Repeat the numbered files per page. Use the [lettering environment](runtime/README.md) to run `python3 tools/letter_issue.py Issues/Pilot proof.pdf 01` from Studio. Keep the proof private. See [proof review](Skills/campaign-comic/references/proof.md) for the full delivery checks.
 
-In a restored campaign, run `./comic doctor` from the campaign root. Run the full suite from Studio with `.lettering/bin/python -B -m unittest discover -s tools`. Use the [review procedure](Skills/campaign-comic/references/identity.md) for artwork. A successful page render checks the composition of saved art. A new illustration still needs visual review.
+## Work on an existing comic
+
+Clone its repository with `--recurse-submodules`. Run `./comic files` to check the public checkout. For existing launchers, use `python3 -B Studio/runtime/files.py` or route the `files` command as shown in [starter/comic](starter/comic). Keep existing series commands intact. Read its campaign instructions and restore its private production assets. Run the commands in the [skill](Skills/campaign-comic/SKILL.md) from Studio. Campaigns using the [managed runtime](runtime/README.md) provide a launcher and the corresponding storage configuration. A standalone workflow checkout needs neither a storage account nor another comic's files.
+
+## Update the workflow
+
+Run the [standalone and campaign tests](tools/README.md#verification) before changing a campaign's Studio pin. Compare the active issue's readiness report and rerender a saved page. Commit the workflow first, then record the tested Studio commit in the campaign repository. Keep the public release, private working art and historical backups separate.

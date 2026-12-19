@@ -1,0 +1,166 @@
+import json
+import shutil
+import subprocess
+import sys
+import unittest
+from pathlib import Path
+from tempfile import TemporaryDirectory
+
+from PIL import Image
+
+
+class SeriesTest(unittest.TestCase):
+    def setUp(self):
+        folder = TemporaryDirectory()
+        self.addCleanup(folder.cleanup)
+        self.root = Path(folder.name)
+        self.campaign = self.root / "Campaign"
+        self.studio = self.root / "Studio"
+        self.campaign.mkdir()
+        tools = self.studio / "tools"
+        tools.mkdir(parents=True)
+        for path in Path(__file__).parent.glob("*.py"):
+            if not path.name.startswith("test_"):
+                shutil.copyfile(path, tools / path.name)
+
+    def run_tools(self, code, error=None):
+        result = subprocess.run(
+            [
+                sys.executable,
+                "-I",
+                "-c",
+                "import sys; sys.path.insert(0, 'tools')\n" + code,
+            ],
+            cwd=self.studio,
+            text=True,
+            capture_output=True,
+        )
+        if error:
+            self.assertNotEqual(result.returncode, 0)
+            self.assertIn(error, result.stderr)
+        else:
+            self.assertEqual(result.returncode, 0, result.stderr)
+        return result.stdout
+
+    def configure(self, **settings):
+        (self.campaign / "production.json").write_text(json.dumps(settings))
+
+    def test_new_cast_and_lettering(self):
+        self.configure(master="Train.blend")
+        (self.campaign / "style.json").write_text(
+            json.dumps(
+                {
+                    "title": "North & South",
+                    "reader_slug": "north-south",
+                    "label_phrases": {"All aboard.": "End"},
+                }
+            )
+        )
+        models = self.studio / "Art/Models"
+        models.mkdir(parents=True)
+        (models / "Train.blend").write_bytes(b"fixture")
+        issue = self.studio / "Issues/Pilot"
+        (issue / "Lettering").mkdir(parents=True)
+        (issue / "Art").mkdir()
+        Image.new("RGB", (1024, 1536), "navy").save(issue / "Art/01.png")
+        (issue / "Story.md").write_text(
+            "# Platform Seven\n## Reading draft\n### 1 · The train\n"
+            "**Caption** — One train left.\n**Caption** — All aboard.\n"
+        )
+        (issue / "inserts.json").write_text("{}")
+        (issue / "Lettering/01.json").write_text(
+            json.dumps(
+                [
+                    ["Caption", "One train left.", 200, 60, 24],
+                    ["Caption", "All aboard.", 512, 300, 26],
+                ]
+            )
+        )
+        self.run_tools("""
+from pathlib import Path
+from script_review import present, decide
+from letter_issue import render, lettering_layout
+from identity_cards import render as gallery
+from scene_review import verify_shot, sha
+import geometry, psychoreader
+
+issue = Path("Issues/Pilot")
+token, _ = present(issue)
+decide(issue, "approve", token, "Approve this script")
+render(issue, ["01"], Path("result.pdf"))
+assert lettering_layout(("Caption", "One train left.", 100, 90, 18))[0] == "box"
+assert lettering_layout(("Caption", "All aboard.", 100, 90, 18))[0] == "text"
+assert "North &amp; South · Art direction" in gallery({}, Path.cwd(), Path("index.html"))
+assert psychoreader.SERIES == "north-south"
+digest = sha(Path("Art/Models/Train.blend"))
+shot = {"master_sha256": digest, "camera": {"lens": 50}, "cast": {"Conductor": {}}}
+assert verify_shot("S08-001", shot) == {"Train.blend": digest}
+assert geometry.requirements(issue, {"S08-001": {"shot_file": "unused"}}) == {}
+""")
+        self.assertIn(b"North & South", (self.studio / "result.pdf").read_bytes())
+
+    def test_board_without_a_project_font(self):
+        Image.new("RGB", (520, 340), "navy").save(self.studio / "frame.png")
+        self.run_tools("""
+from scene_review import render_board
+render_board([("S08-001", "frame.png", {"page": 1, "panel": 1, "elapsed": "00:05"})], "board.jpg")
+""")
+        with Image.open(self.studio / "board.jpg") as board:
+            self.assertGreater(board.height, 340)
+            self.assertGreater(board.convert("L").getextrema()[1], 200)
+
+    def test_only_declared_history_bypasses_new_script_approval(self):
+        self.configure(
+            archives={"Issues/Pilot": "proofs"}, examples=["Examples/Station"]
+        )
+        self.run_tools("""
+from script_review import ROOT, require_script
+for directory in ("Issues/Pilot", "Examples/Station"):
+    assert require_script(ROOT / directory) is None
+""")
+        self.run_tools(
+            "from script_review import ROOT, require_script; require_script(ROOT/'Issues/Pilot/New')",
+            "Story.md",
+        )
+        self.configure(examples=["Issues/Pilot"])
+        self.run_tools("import series", "inside Examples")
+        self.configure(archives={"Issues/Pilot": "typo"})
+        self.run_tools("import series", "unreviewed or proofs")
+
+    def test_review_only_project_can_extend_the_staging_brief(self):
+        self.configure(rules=True)
+        rules = self.campaign / "rules"
+        rules.mkdir()
+        (rules / "__init__.py").write_text("from . import review\n")
+        (rules / "review.py").write_text(
+            "def staging_prompt(frame):\n    return ' Check the ticket.'\n"
+        )
+        output = self.run_tools("""
+from panel_review import roles
+from series import details_rules, staging_rules
+assert details_rules is None and staging_rules is None
+print(roles({"panel": "P", "frames": {"P": {}}})["staging"])
+""")
+        self.assertIn("Check the ticket.", output)
+
+    def test_archive_script_cannot_replace_a_live_draft(self):
+        self.configure(archive_stories={"Issues/Pilot": "Issues/old.md"})
+        self.run_tools("import series", "Only archived editions")
+        self.configure(
+            archives={"Issues/Pilot": "proofs"},
+            archive_stories={"Issues/Pilot": "Issues/old.md"},
+        )
+        self.run_tools("""
+from letter_issue import ROOT, story_path
+assert story_path(ROOT/"Issues/Pilot") == ROOT/"Issues/old.md"
+assert story_path(ROOT/"Issues/Pilot/Next") == ROOT/"Issues/Pilot/Next/Story.md"
+""")
+
+    def test_configured_rules_cannot_disappear_silently(self):
+        self.configure(rules=True)
+        self.run_tools("import series", "Restore Campaign/rules")
+
+    def test_raw_workflow_never_loads_a_sibling_campaign(self):
+        self.configure(rules=True)
+        self.studio = self.studio.rename(self.root / "workflow")
+        self.run_tools("import series; assert not series.production")

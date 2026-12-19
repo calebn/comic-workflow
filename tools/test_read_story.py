@@ -11,9 +11,9 @@ class ReadStoryTest(unittest.TestCase):
 1. Black. **THOOM.**
 
    **Caption** — Even the rain was gone.
-   **Caption** — Five hours left.
+   **Caption** — One train left.
 
-2. **Ru** — Hello? **On the wall** — Midnight.
+2. **Morgan** — Hello? **On the wall** — Midnight.
 ### 2 · The note
 1. **Note** — For the light of my life.
 ## Editorial notes
@@ -21,12 +21,12 @@ class ReadStoryTest(unittest.TestCase):
 """
         self.assertEqual(
             reading_view(story, "captions"),
-            "### 1 · The door\nEven the rain was gone.\nFive hours left.",
+            "### 1 · The door\nEven the rain was gone.\nOne train left.",
         )
         self.assertEqual(
             reading_view(story, "without-captions"),
             "### 1 · The door\n1. Black. **THOOM.**\n"
-            "2. **Ru** — Hello? **On the wall** — Midnight.\n"
+            "2. **Morgan** — Hello? **On the wall** — Midnight.\n"
             "### 2 · The note\n1. **Note** — For the light of my life.",
         )
 
@@ -40,6 +40,6 @@ class ReadStoryTest(unittest.TestCase):
 
     def test_ambiguous_lettering_is_flagged(self):
         for line in ("1. Black. **Caption** — Silence.", "**Caption** — ",
-                     "**Second caption** — Wait.", "**Caption** — One. **Ru** — Hi."):
+                     "**Second caption** — Wait.", "**Caption** — One. **Morgan** — Hi."):
             with self.assertRaisesRegex(ValueError, "line 2"):
                 reading_view("## Reading draft\n" + line, "without-captions")

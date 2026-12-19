@@ -18,3 +18,8 @@
 !/Skills/campaign-comic/references/*.md
 !/Skills/campaign-comic/agents/
 !/Skills/campaign-comic/agents/openai.yaml
+!/starter/
+!/starter/Story.md
+!/starter/panels.tsv
+!/Project layout.md
+!/starter/comic

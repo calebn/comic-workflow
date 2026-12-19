@@ -7,7 +7,8 @@ import sys
 from collections import Counter
 from pathlib import Path
 
-from scene_review import ARCHIVE, FIRST, ROOT, ready
+from scene_review import ARCHIVE, ROOT, ready
+from series import MASTER, UNREVIEWED
 
 
 def require(test, message):
@@ -16,7 +17,7 @@ def require(test, message):
 
 
 def check(issue):
-    master = ROOT / "Art/Models/Party.blend"
+    master = ROOT / "Art/Models" / MASTER
     digest = hashlib.sha256(master.read_bytes()).hexdigest()
     with (issue / "panels.tsv").open(encoding="utf-8", newline="") as source:
         rows = list(csv.DictReader(source, delimiter="\t"))
@@ -59,7 +60,7 @@ def check(issue):
     actual = {p.stem for p in (issue / "Pages").glob("*.png")}
     require(actual == {f"{n:02d}" for n in counts}, "Page files do not match index")
     require(not states["planned"], "Unfinished panels in delivery")
-    if issue.resolve() != FIRST:
+    if issue.resolve() not in UNREVIEWED:
         from continuity_review import review
         require((issue / "Review.json").is_file(), "Missing Review.json hand and continuity review")
         if issue.resolve() not in ARCHIVE:
