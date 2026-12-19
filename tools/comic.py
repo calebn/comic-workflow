@@ -14,13 +14,14 @@ import panel_review
 import photography
 import proof_state
 import script_review
-from series import EXAMPLES, UNREVIEWED
+from series import EXAMPLES, UNREVIEWED, review_rules
 from check_issue import check
 from continuity_review import review, review_entry
 from scene_review import (
     ARCHIVE,
     ART,
     board,
+    check_fields,
     create,
     direct,
     fingerprint,
@@ -54,11 +55,15 @@ def art(path, refs=None):
         [sha(path), [(r, sha(path.parent / r)) for r in notes["references"]]]
     )
     if refs is not None:
+        if getattr(review_rules, "standalone_template", None):
+            notes.update(review_rules.standalone_template())
         create(report, dict(notes, digest=digest))
         return f"Pending visual review in {report}"
     if notes.get("digest") != digest:
         raise ValueError("Art or reference changed. Prepare another review")
     review_entry(path.name, notes)
+    if getattr(review_rules, "check_standalone", None):
+        review_rules.check_standalone(notes, check_fields)
     return f"Reviewed {path}"
 
 

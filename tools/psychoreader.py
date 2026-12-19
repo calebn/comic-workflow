@@ -15,7 +15,7 @@ from scene_review import ARCHIVE, index, load
 from series import STYLE
 
 SERIES = STYLE.get("reader_slug", "series")
-PANEL_LONG_EDGE = 2048
+EXPORT_LONG_EDGE = 2048
 
 
 def panels(rows, width, height):
@@ -49,14 +49,18 @@ def image_size(image):
     return width, height
 
 
-def check_sources(issue, panel_ids):
+def check_sources(issue, panel_ids, frames):
     """Check the final clean crop, before any PDF or JPEG resampling."""
-    for key in panel_ids:
+    for key, frame in zip(panel_ids, frames, strict=True):
         clean = issue / "Panels" / key / "clean.png"
-        if not clean.is_file() or max(image_size(clean)) < PANEL_LONG_EDGE:
+        if not clean.is_file():
+            raise ValueError(f"{key} needs a native clean.png crop")
+        width, height = image_size(clean)
+        size = frame["dimensions"]
+        if width < size["w"] or height < size["h"]:
             raise ValueError(
-                f"{key} needs a clean.png crop with at least {PANEL_LONG_EDGE} "
-                "pixels on its longer side for fullscreen"
+                f"{key} clean.png is {width}x{height}, smaller than the "
+                f"{size['w']}x{size['h']} proof frame. Recover the original or redraw."
             )
 
 
@@ -65,7 +69,7 @@ def render_panel(pdf, output, frame):
     width, height = frame["dimensions"]["w"], frame["dimensions"]["h"]
     left = int(frame["center"]["x"] - width / 2)
     top = int(frame["center"]["y"] - height / 2)
-    scale = math.ceil(PANEL_LONG_EDGE / max(width, height))
+    scale = math.ceil(EXPORT_LONG_EDGE / max(width, height))
     # The PDF uses a half-size, 72-point page for the 1024 x 1536 proof grid.
     subprocess.run(
         [
@@ -80,7 +84,7 @@ def render_panel(pdf, output, frame):
     subprocess.run(
         [
             "magick", str(raster), "-strip", "-resize",
-            f"{PANEL_LONG_EDGE}x{PANEL_LONG_EDGE}", "-sampling-factor",
+            f"{EXPORT_LONG_EDGE}x{EXPORT_LONG_EDGE}", "-sampling-factor",
             "4:4:4", "-quality", "90", str(output),
         ],
         check=True,
@@ -111,8 +115,6 @@ def export(issue, number, destination):
         raise ValueError("Use a positive issue number and a new staging folder")
     check(issue)
     records = index(issue)
-    if issue.resolve() not in ARCHIVE:
-        check_sources(issue, records)
     counts = Counter(int(row["page"]) for row in records.values())
     layouts = load(issue / "reader-layout.json")
     if len(layouts) != len(counts):
@@ -139,6 +141,12 @@ def export(issue, number, destination):
                 raise ValueError(f"Panel count mismatch on page {i + 1}")
             if (width, height) != (1024, 1536):
                 raise ValueError(f"Page {i + 1} must use the 1024 x 1536 proof grid")
+            if issue.resolve() not in ARCHIVE:
+                panel_ids = sorted(
+                    (key for key, row in records.items() if int(row["page"]) == i + 1),
+                    key=lambda key: int(records[key]["panel"]),
+                )
+                check_sources(issue, panel_ids, frames)
             pdf = Path(tmp) / "source.pdf"
             render(issue, [f"{i + 1:02}"], pdf)
             check_proof(pdf, image, Path(tmp) / "proof")

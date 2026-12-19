@@ -15,6 +15,48 @@ def approved_fixture(issue):
 
 
 class ScriptTest(unittest.TestCase):
+    def test_ordinal_approval_matches_only_current_revision(self):
+        with TemporaryDirectory() as tmp:
+            issue = Path(tmp)
+            (issue / "Story.md").write_text(STORY)
+            token, _ = present(issue)
+            reply = "I approve the second draft!"
+            with self.assertRaises(ValueError):
+                decide(issue, "approve", token, reply)
+            decide(issue, "revise", token, "Revise the ending")
+            (issue / "Story.md").write_text(STORY.replace("Rain.", "Snow."))
+            token, _ = present(issue)
+            for other in ("I approve the first draft", "I approve the second draft but change it"):
+                with self.assertRaises(ValueError):
+                    decide(issue, "approve", token, other)
+            decide(issue, "approve", token, reply)
+            self.assertEqual(require_script(issue), token)
+
+    def test_imperative_approval_requires_exact_revision(self):
+        with TemporaryDirectory() as tmp:
+            issue = Path(tmp)
+            (issue / "Story.md").write_text(STORY)
+            token, path = present(issue)
+            for reply in ("Approve draft 002", "Approve draft 001 if revised"):
+                with self.assertRaises(ValueError):
+                    decide(issue, "approve", token, reply)
+            decide(issue, "approve", token, "Approve draft 001")
+            self.assertIn("Approve draft 001", (path.parent / "decision.json").read_text())
+            self.assertEqual(require_script(issue), token)
+
+    def test_numbered_approval_matches_current_draft(self):
+        with TemporaryDirectory() as tmp:
+            issue = Path(tmp)
+            (issue / "Story.md").write_text(STORY)
+            token, path = present(issue)
+            for reply in ("I approve Draft 002", "I approve Draft 001, but change it"):
+                with self.assertRaises(ValueError):
+                    decide(issue, "approve", token, reply)
+            reply = "I approve Draft 001, let's move forward with production."
+            decide(issue, "approve", token, reply)
+            self.assertIn(reply, (path.parent / "decision.json").read_text())
+            self.assertEqual(require_script(issue), token)
+
     def test_template_and_missing_story_stop_production(self):
         with TemporaryDirectory() as tmp:
             issue = Path(tmp)

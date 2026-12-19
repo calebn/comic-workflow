@@ -61,6 +61,9 @@ def roles(packet):
             " After the silent read, compare each earlier frame in callbacks at "
             "400px and full size. Answer each question in callbacks by earlier ID."
         )
+    if "art_reviews" in packet:
+        for role, task in packet["art_reviews"].items():
+            roles[role] += " " + task
     return roles
 
 
@@ -108,6 +111,8 @@ def read_report(base, role, packet):
         list(prop_review.ink(packet["continuity"], report.get("handling")))
     if role == "staging" and review_rules:
         review_rules.review_staging(report, frame, check_fields)
+    if role in packet.get("art_reviews", {}):
+        review_rules.check_art(report, packet["art_cast"], check_fields)
     for n, item in enumerate(report["findings"], 1):
         if not isinstance(item, dict):
             raise TypeError(f"{role}-{n} must record evidence and a repair.")
@@ -199,6 +204,9 @@ def snapshot(issue, key, rows, cache):
     }
     if issue.resolve() not in ARCHIVE:
         data["continuity"] = proof_state.ink(issue, rows, key, cache)
+        if getattr(review_rules, "art_tasks", None):
+            data["art_reviews"] = review_rules.art_tasks(context[key])
+            data["art_cast"] = review_rules.art_cast(rows[key], records)
     if links:
         data["callbacks"] = links
         data["neighbors"] = neighbors
@@ -395,6 +403,9 @@ def decision(issue, packet):
             record, reports["staging"].get("characters")
         ):
             by_route[route].append({"repair": repair})
+    for role in packet.get("art_reviews", {}):
+        for route, item in review_rules.art_repairs(reports[role], packet["art_cast"]):
+            by_route[route].append(item)
     observations = reports["identity"].get("identity")
     corrections = []
     for stage, message in identity.findings(
