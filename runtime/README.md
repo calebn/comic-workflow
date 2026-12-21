@@ -20,6 +20,18 @@ uv pip sync --python .venv-blender/bin/python --require-hashes runtime/blender.l
 
 The `.in` files declare direct pins; regenerate locks with `uv pip compile --generate-hashes`, specifying the Python version and platform used by the existing lock. The campaign launcher requests native Apple Silicon Python even when uv runs under Rosetta. If an earlier failed install left an Intel environment, move Studio/.blender aside and run `./comic blender` again. Both that command and `./comic doctor` check that the interpreter can actually load Blender. Run a blocking shot separately to verify the renderer.
 
+## ComfyUI and Flux GGUF
+
+The ComfyUI runtime uses `runtime/comfy.json` and the hash-locked `runtime/comfy.lock` for Apple Silicon Python 3.12. It installs `.comfy`, clones pinned `ComfyUI` and `ComfyUI-GGUF` commits under `.comfyui`, writes `extra_model_paths.yaml`, and caches verified model files under `~/.cache/comic-workflow/comfy-models` or `COMIC_COMFY_MODELS`.
+
+```sh
+./comic comfy setup --profile flux-schnell-gguf
+./comic comfy status
+./comic comfy smoke --out /tmp/comfy-smoke
+```
+
+Pass `--skip-models` to `setup` to install the Python environment and repositories without downloading weights. Set `HF_TOKEN` only when downloading gated models. The `status` command reports `runtime_ready` and `models_ready` for the selected profile. It exits `1` when the runtime is incomplete or any profile model file is missing or has the wrong size. The `smoke` command starts a local ComfyUI server, verifies `UnetLoaderGGUF`, generates a PNG, and writes `smoke-receipt.json` in the output directory. During ComfyUI startup, an optional `comfy_angle` warning from `nodes_glsl.py` is expected and does not affect Flux generation.
+
 ## Asset transfer
 
 The campaign launcher installs the hash-locked `assets.lock` with Python 3.12 in a separate `.assets` environment. DVC and the preview client have independent S3 library requirements. DVC runs without source control inside Studio. The campaign tracks only three directory pointers in the single atomic manifest `Campaign/assets.lock`. Run `./comic save` from the campaign root to upload before changing those pointers.

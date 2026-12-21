@@ -191,14 +191,31 @@ def check_profiles(studio):
         )
 
 
+def find_uv():
+    candidates = [
+        shutil.which("uv"),
+        Path("/usr/local/bin/uv"),
+        Path("/opt/homebrew/bin/uv"),
+        Path.home() / ".local/bin/uv",
+    ]
+    for candidate in candidates:
+        if not candidate:
+            continue
+        path = Path(candidate)
+        if path.is_file() and os.access(path, os.X_OK):
+            return str(path)
+    raise ValueError("uv is required. Install uv or add it to PATH.")
+
+
 def install(studio, name, version):
+    uv = find_uv()
     venv = studio / ("." + name)
     python = venv / "bin/python"
     if not python.exists():
-        run(["uv", "venv", "--python", version, venv], studio)
+        run([uv, "venv", "--python", version, venv], studio)
     run(
         [
-            "uv",
+            uv,
             "pip",
             "sync",
             "--python",
@@ -242,16 +259,35 @@ def doctor(studio, config):
         if blender_ready(studio)
         else "optional, run ./comic blender",
     )
+    try:
+        import comfy
+
+        comfy_installed = comfy.ready(studio)
+    except ImportError:
+        comfy_installed = False
+    print(
+        "ComfyUI environment:",
+        "installed"
+        if comfy_installed
+        else "optional, run ./comic comfy setup",
+    )
 
 
 def main(studio, args):
     os.environ["PYTHONDONTWRITEBYTECODE"] = "1"
     if not args or args[0] in ("help", "-h", "--help"):
         print(
-            "Usage: ./comic files [--production] | setup | restore | doctor | save | blender | proof | ready | preview | run <comic.py arguments>"
+            "Usage: ./comic files [--production] | setup | restore | doctor | save | blender | comfy | proof | ready | preview | run <comic.py arguments>"
         )
         return
     action, *rest = args
+    if action == "comfy":
+        import comfy
+
+        code = comfy.cli(studio, rest)
+        if code:
+            sys.exit(code)
+        return
     config = json.loads((studio.parent / "Campaign/production.json").read_text())
     if "storage" not in config:
         raise ValueError(
