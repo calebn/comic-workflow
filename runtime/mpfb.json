@@ -68,6 +68,34 @@
       "size": 568297,
       "sha256": "d32691d10015c7cd0f382f0101dca375153ecfaabd2a875d2b26cc38e17a30dd",
       "license": "CC0-1.0"
+    },
+    "bodyparts05": {
+      "filename": "bodyparts05_cc0.zip",
+      "url": "https://files.makehumancommunity.org/asset_packs/bodyparts05/bodyparts05_cc0.zip",
+      "size": 6616507,
+      "sha256": "262bba42246f85b2a91f493dd920296b258a3b4544eb495c91c4d08e57c528fd",
+      "license": "CC0-1.0"
+    },
+    "suits02": {
+      "filename": "suits02_cc0.zip",
+      "url": "https://files.makehumancommunity.org/asset_packs/suits02/suits02_cc0.zip",
+      "size": 192511027,
+      "sha256": "437f4d7ab92b698c1fb1047e7d62b22c11f195b2473e936118661dc8e6b7eb7a",
+      "license": "CC0-1.0"
+    },
+    "nose01": {
+      "filename": "nose01_cc0.zip",
+      "url": "https://files.makehumancommunity.org/asset_packs/nose01/nose01_cc0.zip",
+      "size": 1322139,
+      "sha256": "21ab5bbd05ec3f1ccad44ff2d7a679cf8f2d8e8b368f5b7367ba00c7701db906",
+      "license": "CC0-1.0"
+    },
+    "cheek01": {
+      "filename": "cheek01_cc0.zip",
+      "url": "https://files.makehumancommunity.org/asset_packs/cheek01/cheek01_cc0.zip",
+      "size": 354207,
+      "sha256": "ee96e19850878bbacaa8ac2b6a8ea871b667d36b21ca079e74062385b8fae1e9",
+      "license": "CC0-1.0"
     }
   }
 }

@@ -73,8 +73,12 @@ class MpfbManifestTests(unittest.TestCase):
             manifest.mpfb2.commit,
             "d0a32e57a7f915cb2f2b95410e2117648c7bbb7e",
         )
-        self.assertEqual(len(manifest.packs), 9)
+        self.assertEqual(len(manifest.packs), 13)
         self.assertIn("makehuman_system_assets", manifest.packs)
+        self.assertIn("bodyparts05", manifest.packs)
+        self.assertIn("suits02", manifest.packs)
+        self.assertIn("nose01", manifest.packs)
+        self.assertIn("cheek01", manifest.packs)
         for pack in manifest.packs.values():
             self.assertEqual(pack.license, "CC0-1.0")
             self.assertTrue(pack.url.startswith("https://"))
