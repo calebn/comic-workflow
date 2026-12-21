@@ -271,13 +271,25 @@ def doctor(studio, config):
         if comfy_installed
         else "optional, run ./comic comfy setup",
     )
+    try:
+        import mpfb
+
+        mpfb_installed = mpfb.ready(studio)
+    except ImportError:
+        mpfb_installed = False
+    print(
+        "MPFB2 environment:",
+        "installed"
+        if mpfb_installed
+        else "optional, run ./comic mpfb setup",
+    )
 
 
 def main(studio, args):
     os.environ["PYTHONDONTWRITEBYTECODE"] = "1"
     if not args or args[0] in ("help", "-h", "--help"):
         print(
-            "Usage: ./comic files [--production] | setup | restore | doctor | save | blender | comfy | proof | ready | preview | run <comic.py arguments>"
+            "Usage: ./comic files [--production] | setup | restore | doctor | save | blender | comfy | mpfb | proof | ready | preview | run <comic.py arguments>"
         )
         return
     action, *rest = args
@@ -285,6 +297,13 @@ def main(studio, args):
         import comfy
 
         code = comfy.cli(studio, rest)
+        if code:
+            sys.exit(code)
+        return
+    if action == "mpfb":
+        import mpfb
+
+        code = mpfb.cli(studio, rest)
         if code:
             sys.exit(code)
         return

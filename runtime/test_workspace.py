@@ -247,3 +247,60 @@ class WorkspaceTest(unittest.TestCase):
                 "ComfyUI environment: optional, run ./comic comfy setup",
                 buf.getvalue(),
             )
+
+    def test_mpfb_dispatch_works_without_managed_storage(self):
+        import mpfb
+
+        (self.campaign / "production.json").write_text(json.dumps({"edition": "Issues/001"}))
+        with patch.object(mpfb, "cli", return_value=0) as cli_mock:
+            ws.main(self.studio, ["mpfb", "setup", "--skip-assets"])
+            cli_mock.assert_called_once_with(
+                self.studio, ["setup", "--skip-assets"]
+            )
+
+        with patch.object(mpfb, "cli", return_value=1):
+            with self.assertRaises(SystemExit) as exc_ctx:
+                ws.main(self.studio, ["mpfb", "status"])
+            self.assertEqual(exc_ctx.exception.code, 1)
+
+    def test_doctor_reports_mpfb_status_and_handles_missing_module(self):
+        import io
+        from contextlib import redirect_stdout
+        import mpfb
+
+        config = {"edition": "Issues/001", "proof_page": "01"}
+        with (
+            patch.object(ws, "check_profiles"),
+            patch.object(ws.shutil, "which", return_value="/usr/bin/true"),
+            patch.object(ws, "run"),
+            patch.object(ws, "blender_ready", return_value=False),
+            patch.dict(sys.modules, {"comfy": None}),
+            patch.object(mpfb, "ready", side_effect=[False, True]),
+        ):
+            buf1 = io.StringIO()
+            with redirect_stdout(buf1):
+                ws.doctor(self.studio, config)
+            self.assertIn(
+                "MPFB2 environment: optional, run ./comic mpfb setup",
+                buf1.getvalue(),
+            )
+
+            buf2 = io.StringIO()
+            with redirect_stdout(buf2):
+                ws.doctor(self.studio, config)
+            self.assertIn("MPFB2 environment: installed", buf2.getvalue())
+
+        with (
+            patch.dict(sys.modules, {"comfy": None, "mpfb": None}),
+            patch.object(ws, "check_profiles"),
+            patch.object(ws.shutil, "which", return_value="/usr/bin/true"),
+            patch.object(ws, "run"),
+            patch.object(ws, "blender_ready", return_value=False),
+        ):
+            buf3 = io.StringIO()
+            with redirect_stdout(buf3):
+                ws.doctor(self.studio, config)
+            self.assertIn(
+                "MPFB2 environment: optional, run ./comic mpfb setup",
+                buf3.getvalue(),
+            )

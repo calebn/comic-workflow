@@ -32,6 +32,17 @@ The ComfyUI runtime uses `runtime/comfy.json` and the hash-locked `runtime/comfy
 
 Pass `--skip-models` to `setup` to install the Python environment and repositories without downloading weights. Set `HF_TOKEN` only when downloading gated models. The `status` command reports `runtime_ready` and `models_ready` for the selected profile. It exits `1` when the runtime is incomplete or any profile model file is missing or has the wrong size. The `smoke` command starts a local ComfyUI server, verifies `UnetLoaderGGUF`, generates a PNG, and writes `smoke-receipt.json` in the output directory. During ComfyUI startup, an optional `comfy_angle` warning from `nodes_glsl.py` is expected and does not affect Flux generation.
 
+## MPFB2 character runtime
+
+The MPFB2 runtime uses `runtime/mpfb.json` to pin the MPFB2 addon commit and nine CC0 MakeHuman asset packs. It clones MPFB2 under `.mpfb/repo`, links `.mpfb/scripts/addons/mpfb`, and caches verified pack archives and extracted data under `~/.cache/comic-workflow/mpfb-assets` or `COMIC_MPFB_ASSETS`.
+
+```sh
+./comic mpfb setup
+./comic mpfb status
+```
+
+Pass `--skip-assets` to `setup` to install the addon without downloading asset packs. Run `./comic mpfb assets` to download, verify, and unpack the asset packs into `data`. The `status` command reports `repo_ready` and `assets_ready` and exits `1` when the addon link, commit, or any verified pack is missing. Set `BLENDER_USER_SCRIPTS` to `Studio/.mpfb/scripts` when invoking Blender to load the MPFB2 addon.
+
 ## Asset transfer
 
 The campaign launcher installs the hash-locked `assets.lock` with Python 3.12 in a separate `.assets` environment. DVC and the preview client have independent S3 library requirements. DVC runs without source control inside Studio. The campaign tracks only three directory pointers in the single atomic manifest `Campaign/assets.lock`. Run `./comic save` from the campaign root to upload before changing those pointers.

@@ -11,6 +11,7 @@
 !/runtime/*.lock
 !/runtime/*.in
 !/runtime/comfy.json
+!/runtime/mpfb.json
 !/runtime/README.md
 !/Skills/
 !/Skills/campaign-comic/
