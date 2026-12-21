@@ -16,7 +16,10 @@ DEFAULT_MPFB_ASSETS_ROOT = Path.home() / ".cache/comic-workflow/mpfb-assets"
 DEFAULT_MPFB_USER_DIR = Path.home() / ".cache/comic-workflow/mpfb-user"
 
 _INCHES_TO_METERS = 0.0254
-_ATTACHMENT_TYPES = frozenset({"blend", "cloak", "collar", "tail", "scarf", "hat"})
+_ALLOWED_LAYERS = ("base_body", "underlayer", "outerwear", "headgear", "props")
+_ATTACHMENT_TYPES = frozenset(
+    {"blend", "cloak", "collar", "tail", "scarf", "hat", "coat_skirt"}
+)
 _RACE_KEYS = frozenset({"asian", "caucasian", "african"})
 _ALLOWED_MACRO_KEYS = frozenset(
     {
@@ -168,6 +171,26 @@ def _validate_material_part(
     return out
 
 
+def _default_attachment_layer(att_type: str) -> str:
+    if att_type == "tail":
+        return "base_body"
+    if att_type == "hat":
+        return "headgear"
+    if att_type == "blend":
+        return "props"
+    return "outerwear"
+
+
+def _validate_layer(raw_val: Any, label: str, default: str) -> str:
+    if raw_val is None:
+        return default
+    if not isinstance(raw_val, str) or raw_val not in _ALLOWED_LAYERS:
+        raise ValueError(
+            f"{label} must be one of {_ALLOWED_LAYERS}, got {raw_val!r}"
+        )
+    return raw_val
+
+
 def _validate_attachment(raw: Any, label: str) -> dict[str, Any]:
     data = _require_dict(raw, label)
     name = _require_safe_segment(data.get("name"), f"{label}.name")
@@ -176,6 +199,9 @@ def _validate_attachment(raw: Any, label: str) -> dict[str, Any]:
         raise ValueError(
             f"{label}.type must be one of {sorted(_ATTACHMENT_TYPES)}, got {att_type!r}"
         )
+    layer = _validate_layer(
+        data.get("layer"), f"{label}.layer", _default_attachment_layer(att_type)
+    )
 
     if att_type == "blend":
         raw_path = data.get("blend_path")
@@ -210,6 +236,10 @@ def _validate_attachment(raw: Any, label: str) -> dict[str, Any]:
                     raise ValueError(f"{label}.objects[{idx}] must be a non-empty string")
                 clean_objects.append(obj_name.strip())
 
+        center_origin = data.get("center_origin", False)
+        if not isinstance(center_origin, bool):
+            raise ValueError(f"{label}.center_origin must be a boolean")
+
         bone = _require_safe_segment(data.get("bone", "head"), f"{label}.bone")
         offset = _validate_vec3(data.get("offset", [0.0, 0.0, 0.0]), f"{label}.offset")
         rotation_deg = _validate_vec3(
@@ -235,11 +265,13 @@ def _validate_attachment(raw: Any, label: str) -> dict[str, Any]:
         out: dict[str, Any] = {
             "name": name,
             "type": "blend",
+            "layer": layer,
             "blend_path": clean_blend_path,
             "bone": bone,
             "offset": offset,
             "rotation_deg": rotation_deg,
             "scale": scale,
+            "center_origin": center_origin,
         }
         if clean_collection is not None:
             out["collection"] = clean_collection
@@ -253,9 +285,13 @@ def _validate_attachment(raw: Any, label: str) -> dict[str, Any]:
         hood = data.get("hood", False)
         if not isinstance(hood, bool):
             raise ValueError(f"{label}.hood must be a boolean")
+        wrap_front = data.get("wrap_front", False)
+        if not isinstance(wrap_front, bool):
+            raise ValueError(f"{label}.wrap_front must be a boolean")
         out = {
             "name": name,
             "type": "cloak",
+            "layer": layer,
             "bone": _require_safe_segment(data.get("bone", "spine01"), f"{label}.bone"),
             "length": _require_finite_number(
                 data.get("length", 1.15), f"{label}.length", minimum=0.3, maximum=1.8
@@ -270,6 +306,7 @@ def _validate_attachment(raw: Any, label: str) -> dict[str, Any]:
                 maximum=0.2,
             ),
             "hood": hood,
+            "wrap_front": wrap_front,
             "rgba": _validate_rgba(data.get("rgba"), f"{label}.rgba"),
         }
         if data.get("trim_rgba") is not None:
@@ -280,6 +317,7 @@ def _validate_attachment(raw: Any, label: str) -> dict[str, Any]:
         return {
             "name": name,
             "type": "collar",
+            "layer": layer,
             "bone": _require_safe_segment(data.get("bone", "neck01"), f"{label}.bone"),
             "height": _require_finite_number(
                 data.get("height", 0.11), f"{label}.height", minimum=0.03, maximum=0.22
@@ -313,6 +351,7 @@ def _validate_attachment(raw: Any, label: str) -> dict[str, Any]:
         return {
             "name": name,
             "type": "tail",
+            "layer": layer,
             "bone": _require_safe_segment(data.get("bone", "pelvis"), f"{label}.bone"),
             "length": _require_finite_number(
                 data.get("length", 0.95), f"{label}.length", minimum=0.3, maximum=1.6
@@ -326,6 +365,7 @@ def _validate_attachment(raw: Any, label: str) -> dict[str, Any]:
         return {
             "name": name,
             "type": "scarf",
+            "layer": layer,
             "bone": _require_safe_segment(data.get("bone", "neck01"), f"{label}.bone"),
             "radius": _require_finite_number(
                 data.get("radius", 0.098), f"{label}.radius", minimum=0.06, maximum=0.18
@@ -335,6 +375,36 @@ def _validate_attachment(raw: Any, label: str) -> dict[str, Any]:
                 f"{label}.tube_radius",
                 minimum=0.012,
                 maximum=0.06,
+            ),
+            "rgba": _validate_rgba(data.get("rgba"), f"{label}.rgba"),
+        }
+
+    if att_type == "coat_skirt":
+        return {
+            "name": name,
+            "type": "coat_skirt",
+            "layer": layer,
+            "bone": _require_safe_segment(data.get("bone", "spine05"), f"{label}.bone"),
+            "length": _require_finite_number(
+                data.get("length", 0.78), f"{label}.length", minimum=0.25, maximum=1.3
+            ),
+            "waist_radius": _require_finite_number(
+                data.get("waist_radius", 0.185),
+                f"{label}.waist_radius",
+                minimum=0.10,
+                maximum=0.35,
+            ),
+            "hem_flare": _require_finite_number(
+                data.get("hem_flare", 1.55),
+                f"{label}.hem_flare",
+                minimum=1.0,
+                maximum=2.2,
+            ),
+            "front_gap_deg": _require_finite_number(
+                data.get("front_gap_deg", 36.0),
+                f"{label}.front_gap_deg",
+                minimum=10.0,
+                maximum=120.0,
             ),
             "rgba": _validate_rgba(data.get("rgba"), f"{label}.rgba"),
         }
@@ -356,6 +426,7 @@ def _validate_attachment(raw: Any, label: str) -> dict[str, Any]:
     return {
         "name": name,
         "type": "hat",
+        "layer": layer,
         "bone": _require_safe_segment(data.get("bone", "head"), f"{label}.bone"),
         "brim_radius": brim_radius,
         "crown_radius": crown_radius,
@@ -458,6 +529,9 @@ def _validate_hero(actor: str, raw: Any) -> dict[str, Any]:
                 f"{c_label}.subdiv",
                 minimum=0,
                 maximum=2,
+            )
+            entry["layer"] = _validate_layer(
+                c_data.get("layer"), f"{c_label}.layer", "underlayer"
             )
             clothes.append(entry)
 
@@ -840,6 +914,7 @@ def _build_cloak_mesh(
     width = spec["width"]
     collar_height = spec["collar_height"]
     hood = spec["hood"]
+    wrap_front = spec.get("wrap_front", False)
 
     shoulder_half_span = width * 0.5
     if clav_l is not None and clav_r is not None:
@@ -859,8 +934,15 @@ def _build_cloak_mesh(
         v = j / n_v
         shoulder_blend = _smoothstep(0.0, 0.22, v)
         drape_blend = _smoothstep(0.18, 1.0, v)
-        # Wrap further forward at the throat (v=0), then sweep behind the arms down the back.
-        half_arc = math.radians(125.0 - 38.0 * _smoothstep(0.12, 0.55, v))
+        if wrap_front:
+            # Wrap further across the upper chest & shoulders (up to ~168 deg) before opening below.
+            chest_wrap = 152.0 + 16.0 * math.sin(math.pi * min(1.0, v / 0.28))
+            half_arc = math.radians(chest_wrap - 62.0 * _smoothstep(0.24, 0.65, v))
+            front_clear_scale = 1.0 - _smoothstep(0.24, 0.58, v)
+        else:
+            # Wrap further forward at the throat (v=0), then sweep behind the arms down the back.
+            half_arc = math.radians(125.0 - 38.0 * _smoothstep(0.12, 0.55, v))
+            front_clear_scale = 0.0
         rx = 0.095 + (shoulder_half_span - 0.095) * shoulder_blend + 0.09 * width * drape_blend
         ry = 0.095 + 0.065 * shoulder_blend + 0.085 * drape_blend
         back_shift = 0.015 + 0.085 * shoulder_blend + 0.085 * drape_blend
@@ -883,7 +965,8 @@ def _build_cloak_mesh(
 
             pleat = 0.014 * drape_blend * math.cos(5.0 * math.pi * u)
             x = neck_x + (rx + pleat * 0.4) * cos_t
-            y = neck_y + back_shift + (ry + pleat) * sin_t
+            front_push = -0.075 * max(0.0, -sin_t) * front_clear_scale
+            y = neck_y + back_shift + (ry + pleat) * sin_t + front_push
 
             # Optional lowered cowl/hood bulge folded behind the nape.
             if hood and v <= 0.22 and abs(u) <= 0.48:
@@ -1189,6 +1272,69 @@ def _build_hat_mesh(
     return obj
 
 
+def _build_coat_skirt_mesh(
+    name: str,
+    rig: Any,
+    bone_name: str,
+    spec: Mapping[str, Any],
+    collection: Any,
+) -> Any:
+    import bmesh
+    from mathutils import Vector
+
+    resolved_bone = _resolve_rig_bone(rig, bone_name)
+    anchor = _bone_world_tail(rig, resolved_bone)
+    if anchor is None:
+        anchor = _bone_world_head(rig, resolved_bone)
+
+    length = spec["length"]
+    waist_r = spec["waist_radius"]
+    hem_flare = spec["hem_flare"]
+    front_gap_deg = spec["front_gap_deg"]
+
+    n_u = 32
+    n_v = 16
+    half_arc = math.radians(180.0 - front_gap_deg * 0.5)
+    effective_length = min(length, max(0.05, anchor.z - 0.02))
+
+    bm = bmesh.new()
+    grid: list[list[Any]] = []
+    for j in range(n_v + 1):
+        v = j / n_v
+        radius = waist_r * (1.0 + (hem_flare - 1.0) * (v ** 0.85))
+        rx = radius * 1.06
+        ry = radius * 0.88
+        z = anchor.z - v * effective_length
+        row: list[Any] = []
+        for i in range(n_u + 1):
+            u = -1.0 + 2.0 * (i / n_u)
+            theta = math.pi * 0.5 + u * half_arc
+            cos_t = math.cos(theta)
+            sin_t = math.sin(theta)
+            pleat = 0.012 * (v ** 1.1) * math.cos(7.0 * math.pi * u)
+            x = anchor.x + (rx + pleat * 0.5) * cos_t
+            y = anchor.y + 0.01 + (ry + pleat) * sin_t
+            row.append(bm.verts.new(Vector((x, y, z))))
+        grid.append(row)
+
+    for j in range(n_v):
+        for i in range(n_u):
+            bm.faces.new(
+                (grid[j][i], grid[j][i + 1], grid[j + 1][i + 1], grid[j + 1][i])
+            )
+
+    bmesh.ops.recalc_face_normals(bm, faces=bm.faces)
+    obj = _create_bmesh_object(name, bm, collection)
+    _set_matte_material(obj, f"{name}_mat", spec["rgba"], roughness=0.85)
+
+    solidify = obj.modifiers.new("CoatSkirtThickness", "SOLIDIFY")
+    solidify.thickness = 0.005
+    solidify.offset = 1.0
+
+    _parent_to_bone(obj, rig, resolved_bone)
+    return obj
+
+
 def _strip_drivers(datablock: Any) -> None:
     anim = getattr(datablock, "animation_data", None)
     if anim is None:
@@ -1302,6 +1448,30 @@ def _append_blend_attachment(
     roots = [obj for obj in appended if obj.parent is None or obj.parent not in appended_set]
     bone_head = _bone_world_head(rig, resolved_bone)
 
+    for root_obj in roots:
+        if root_obj.parent is not None:
+            root_obj.parent = None
+        root_obj.matrix_parent_inverse = Matrix.Identity(4)
+    bpy.context.view_layer.update()
+
+    center_mat = Matrix.Identity(4)
+    if spec.get("center_origin", False):
+        mesh_pts: list[Any] = []
+        for obj in appended:
+            if obj.type != "MESH":
+                continue
+            verts = getattr(obj.data, "vertices", None)
+            if not verts:
+                continue
+            mw = obj.matrix_world
+            for v in verts:
+                mesh_pts.append(mw @ v.co)
+        if mesh_pts:
+            cx = 0.5 * (min(p.x for p in mesh_pts) + max(p.x for p in mesh_pts))
+            cy = 0.5 * (min(p.y for p in mesh_pts) + max(p.y for p in mesh_pts))
+            cz = 0.5 * (min(p.z for p in mesh_pts) + max(p.z for p in mesh_pts))
+            center_mat = Matrix.Translation((-cx, -cy, -cz))
+
     offset = Vector(spec["offset"])
     rot_rad = Euler([math.radians(a) for a in spec["rotation_deg"]], "XYZ")
     sx, sy, sz = spec["scale"]
@@ -1310,13 +1480,10 @@ def _append_blend_attachment(
         Matrix.Translation(bone_head + offset)
         @ rot_rad.to_matrix().to_4x4()
         @ scale_mat
+        @ center_mat
     )
 
     for root_obj in roots:
-        if root_obj.parent is not None:
-            root_obj.parent = None
-        root_obj.matrix_parent_inverse = Matrix.Identity(4)
-        bpy.context.view_layer.update()
         root_obj.matrix_world = transform @ root_obj.matrix_world
         _parent_to_bone(root_obj, rig, resolved_bone)
 
@@ -1497,13 +1664,11 @@ def _render_turnaround(
     from mathutils import Vector
 
     scene = bpy.context.scene
-    world = bpy.data.worlds.new(f"{actor}_TurnaroundWorld")
-    world.use_nodes = True
-    bg = world.node_tree.nodes.get("Background")
-    if bg is not None:
-        bg.inputs["Color"].default_value = (0.22, 0.21, 0.20, 1.0)
-        bg.inputs["Strength"].default_value = 0.65
-    scene.world = world
+    prev_world = scene.world
+    prev_camera = scene.camera
+    world: Any = None
+    created_objs: list[Any] = []
+    cam_data: Any = None
 
     def _add_area_light(
         name: str,
@@ -1522,73 +1687,106 @@ def _render_turnaround(
         light_obj.location = Vector(loc)
         direction = (Vector(target) - Vector(loc)).normalized()
         light_obj.rotation_euler = direction.to_track_quat("-Z", "Y").to_euler()
+        created_objs.append(light_obj)
         return light_obj
 
-    aim_z = height_meters * 0.55
-    _add_area_light("TurnaroundKey", (-2.2, -2.6, 2.4), (0.0, 0.0, aim_z), 220.0, 1.6, (1.0, 0.97, 0.94))
-    _add_area_light("TurnaroundFill", (2.4, -2.0, 1.4), (0.0, 0.0, aim_z), 95.0, 2.4, (0.92, 0.96, 1.0))
-    _add_area_light("TurnaroundRim", (0.5, 2.5, 2.5), (0.0, 0.0, aim_z), 160.0, 1.4, (1.0, 1.0, 1.0))
+    try:
+        world = bpy.data.worlds.new(f"{actor}_TurnaroundWorld")
+        world.use_nodes = True
+        bg = world.node_tree.nodes.get("Background")
+        if bg is not None:
+            bg.inputs["Color"].default_value = (0.22, 0.21, 0.20, 1.0)
+            bg.inputs["Strength"].default_value = 0.65
+        scene.world = world
+        aim_z = height_meters * 0.55
+        _add_area_light("TurnaroundKey", (-2.2, -2.6, 2.4), (0.0, 0.0, aim_z), 220.0, 1.6, (1.0, 0.97, 0.94))
+        _add_area_light("TurnaroundFill", (2.4, -2.0, 1.4), (0.0, 0.0, aim_z), 95.0, 2.4, (0.92, 0.96, 1.0))
+        _add_area_light("TurnaroundRim", (0.5, 2.5, 2.5), (0.0, 0.0, aim_z), 160.0, 1.4, (1.0, 1.0, 1.0))
 
-    cam_data = bpy.data.cameras.new(f"{actor}_TurnaroundCam")
-    cam_data.lens = 50.0
-    cam_data.sensor_width = 36.0
-    cam_obj = bpy.data.objects.new(f"{actor}_TurnaroundCam", cam_data)
-    scene.collection.objects.link(cam_obj)
-    scene.camera = cam_obj
+        cam_data = bpy.data.cameras.new(f"{actor}_TurnaroundCam")
+        cam_data.lens = 50.0
+        cam_data.sensor_width = 36.0
+        cam_obj = bpy.data.objects.new(f"{actor}_TurnaroundCam", cam_data)
+        scene.collection.objects.link(cam_obj)
+        created_objs.append(cam_obj)
+        scene.camera = cam_obj
 
-    scene.render.engine = "CYCLES"
-    scene.cycles.device = "CPU"
-    scene.cycles.samples = 12
-    scene.cycles.use_denoising = True
-    scene.cycles.max_bounces = 4
-    scene.render.resolution_x = 512
-    scene.render.resolution_y = 512
-    scene.render.resolution_percentage = 100
-    scene.render.image_settings.file_format = "PNG"
-    scene.render.image_settings.color_mode = "RGBA"
-    scene.render.film_transparent = False
+        scene.render.engine = "CYCLES"
+        scene.cycles.device = "CPU"
+        scene.cycles.samples = 12
+        scene.cycles.use_denoising = True
+        scene.cycles.max_bounces = 4
+        scene.render.resolution_x = 512
+        scene.render.resolution_y = 512
+        scene.render.resolution_percentage = 100
+        scene.render.image_settings.file_format = "PNG"
+        scene.render.image_settings.color_mode = "RGBA"
+        scene.render.film_transparent = False
 
-    # Distance for 50mm lens on 36x36 sensor: visible height = d * (36 / 50) = 0.72 * d.
-    d_full = (1.25 * height_meters) / 0.72
-    d_bust = (0.42 * height_meters) / 0.72
-    full_target = Vector((0.0, 0.0, height_meters * 0.50))
-    bust_target = Vector((0.0, 0.0, height_meters * 0.87))
-    diag = math.sqrt(0.5)
+        # Distance for 50mm lens on 36x36 sensor: visible height = d * (36 / 50) = 0.72 * d.
+        d_full = (1.25 * height_meters) / 0.72
+        d_bust = (0.42 * height_meters) / 0.72
+        full_target = Vector((0.0, 0.0, height_meters * 0.50))
+        bust_target = Vector((0.0, 0.0, height_meters * 0.87))
+        diag = math.sqrt(0.5)
 
-    views = (
-        (
-            "front",
-            Vector((0.0, -d_full, height_meters * 0.52)),
-            full_target,
-        ),
-        (
-            "three_quarter",
-            Vector((-d_full * diag, -d_full * diag, height_meters * 0.52)),
-            full_target,
-        ),
-        (
-            "rear",
-            Vector((0.0, d_full, height_meters * 0.52)),
-            full_target,
-        ),
-        (
-            "bust",
-            Vector((d_bust * math.sin(math.radians(38.0)), -d_bust * math.cos(math.radians(38.0)), height_meters * 0.89)),
-            bust_target,
-        ),
-    )
+        views = (
+            (
+                "front",
+                Vector((0.0, -d_full, height_meters * 0.52)),
+                full_target,
+            ),
+            (
+                "three_quarter",
+                Vector((-d_full * diag, -d_full * diag, height_meters * 0.52)),
+                full_target,
+            ),
+            (
+                "rear",
+                Vector((0.0, d_full, height_meters * 0.52)),
+                full_target,
+            ),
+            (
+                "bust",
+                Vector((d_bust * math.sin(math.radians(38.0)), -d_bust * math.cos(math.radians(38.0)), height_meters * 0.89)),
+                bust_target,
+            ),
+        )
 
-    with tempfile.TemporaryDirectory(dir=out_path.parent, prefix=f".{actor}_turn_") as tmp_dir:
-        tmp_root = Path(tmp_dir)
-        tile_paths: list[Path] = []
-        for label, loc, target in views:
-            cam_obj.location = loc
-            cam_obj.rotation_euler = (target - loc).normalized().to_track_quat("-Z", "Y").to_euler()
-            tile_path = tmp_root / f"{label}.png"
-            scene.render.filepath = str(tile_path)
-            bpy.ops.render.render(write_still=True)
-            tile_paths.append(tile_path)
-        return stitch_turnaround_grid(tile_paths, out_path)
+        with tempfile.TemporaryDirectory(dir=out_path.parent, prefix=f".{actor}_turn_") as tmp_dir:
+            tmp_root = Path(tmp_dir)
+            tile_paths: list[Path] = []
+            for label, loc, target in views:
+                cam_obj.location = loc
+                cam_obj.rotation_euler = (target - loc).normalized().to_track_quat("-Z", "Y").to_euler()
+                tile_path = tmp_root / f"{label}.png"
+                scene.render.filepath = str(tile_path)
+                bpy.ops.render.render(write_still=True)
+                tile_paths.append(tile_path)
+            return stitch_turnaround_grid(tile_paths, out_path)
+    finally:
+        scene.world = prev_world
+        scene.camera = prev_camera
+        for obj in created_objs:
+            data = obj.data
+            bpy.data.objects.remove(obj, do_unlink=True)
+            if data is not None and data.users == 0:
+                if data == cam_data:
+                    bpy.data.cameras.remove(data)
+                else:
+                    bpy.data.lights.remove(data)
+        if world is not None:
+            bpy.data.worlds.remove(world)
+
+
+def _is_clothing_mask_modifier(mod: Any) -> bool:
+    if getattr(mod, "type", None) != "MASK":
+        return False
+    vg = getattr(mod, "vertex_group", "")
+    name = getattr(mod, "name", "")
+    if vg in {"HelperGeometry", "body"} or name == "Hide helpers":
+        return False
+    return True
 
 
 def build_hero_blend(
@@ -1600,8 +1798,9 @@ def build_hero_blend(
     mpfb_data: Path | None = None,
     studio: Path | None = None,
     turnarounds: bool = False,
+    base_turnarounds: bool = False,
 ) -> dict[str, Any]:
-    """Build one MPFB2 hero rig .blend file (and optional turnaround PNG)."""
+    """Build one MPFB2 hero rig .blend file (and optional turnaround PNGs)."""
     import bpy
 
     clean_actor = _require_safe_segment(actor, "Actor name")
@@ -1618,6 +1817,13 @@ def build_hero_blend(
     scene = bpy.context.scene
     actor_col = bpy.data.collections.new(clean_actor)
     scene.collection.children.link(actor_col)
+
+    layer_cols: dict[str, Any] = {}
+    for layer_name in _ALLOWED_LAYERS:
+        sub_col = bpy.data.collections.new(f"{clean_actor} • {layer_name}")
+        actor_col.children.link(sub_col)
+        layer_cols[layer_name] = sub_col
+    base_col = layer_cols["base_body"]
 
     macro = _merge_macro_details(
         TargetService.get_default_macro_info_dict(),
@@ -1653,8 +1859,8 @@ def build_hero_blend(
     if rig is None:
         raise RuntimeError("MPFB2 failed to create default rig")
     rig.name = f"MPFB_{clean_actor}"
-    _move_to_collection(rig, actor_col)
-    _move_to_collection(bm, actor_col)
+    _move_to_collection(rig, base_col)
+    _move_to_collection(bm, base_col)
 
     # Measure bare body height BEFORE attaching clothes, because MPFB2 clothes add MASK
     # modifiers that hide covered body vertices and would shrink bm's evaluated bounding box.
@@ -1673,6 +1879,7 @@ def build_hero_blend(
         part_spec: Mapping[str, Any],
         *,
         suffix: str,
+        target_col: Any,
         subdiv: int = 0,
         displace: float = 0.0,
     ) -> Any:
@@ -1691,7 +1898,7 @@ def build_hero_blend(
             seen_ancestors: set[int] = set()
             while cur is not None and cur != rig and id(cur) not in seen_ancestors:
                 seen_ancestors.add(id(cur))
-                _move_to_collection(cur, actor_col)
+                _move_to_collection(cur, target_col)
                 cur = cur.parent
         else:
             obj.parent = rig
@@ -1707,15 +1914,15 @@ def build_hero_blend(
             part_spec["rgba"],
             part_spec["roughness"],
         )
-        _move_to_collection(obj, actor_col)
+        _move_to_collection(obj, target_col)
         return obj
 
-    _attach_part("eyes", "Eyes", hero_spec["eyes"], suffix="eyes")
-    _attach_part("eyebrows", "Eyebrows", hero_spec["eyebrows"], suffix="eyebrows")
+    _attach_part("eyes", "Eyes", hero_spec["eyes"], suffix="eyes", target_col=base_col)
+    _attach_part("eyebrows", "Eyebrows", hero_spec["eyebrows"], suffix="eyebrows", target_col=base_col)
     if hero_spec.get("eyelashes") is not None:
-        _attach_part("eyelashes", "Eyelashes", hero_spec["eyelashes"], suffix="eyelashes")
+        _attach_part("eyelashes", "Eyelashes", hero_spec["eyelashes"], suffix="eyelashes", target_col=base_col)
     if hero_spec.get("hair") is not None:
-        _attach_part("hair", "Hair", hero_spec["hair"], suffix="hair")
+        _attach_part("hair", "Hair", hero_spec["hair"], suffix="hair", target_col=base_col)
 
     for idx, c_spec in enumerate(hero_spec["clothes"]):
         _attach_part(
@@ -1723,6 +1930,7 @@ def build_hero_blend(
             "Clothes",
             c_spec,
             suffix=f"clothes_{idx}_{c_spec['asset']}",
+            target_col=layer_cols[c_spec["layer"]],
             subdiv=c_spec["subdiv"],
             displace=c_spec["displace"],
         )
@@ -1738,18 +1946,21 @@ def build_hero_blend(
     for att in hero_spec["attachments"]:
         att_type = att["type"]
         att_name = f"{clean_actor}_{att['name']}"
+        target_col = layer_cols[att["layer"]]
         if att_type == "cloak":
-            _build_cloak_mesh(att_name, rig, att["bone"], att, actor_col)
+            _build_cloak_mesh(att_name, rig, att["bone"], att, target_col)
         elif att_type == "collar":
-            _build_collar_mesh(att_name, rig, att["bone"], att, actor_col)
+            _build_collar_mesh(att_name, rig, att["bone"], att, target_col)
         elif att_type == "tail":
-            _build_tail_mesh(att_name, rig, att["bone"], att, actor_col)
+            _build_tail_mesh(att_name, rig, att["bone"], att, target_col)
         elif att_type == "scarf":
-            _build_scarf_mesh(att_name, rig, att["bone"], att, actor_col)
+            _build_scarf_mesh(att_name, rig, att["bone"], att, target_col)
         elif att_type == "hat":
-            _build_hat_mesh(att_name, rig, att["bone"], att, actor_col)
+            _build_hat_mesh(att_name, rig, att["bone"], att, target_col)
+        elif att_type == "coat_skirt":
+            _build_coat_skirt_mesh(att_name, rig, att["bone"], att, target_col)
         elif att_type == "blend":
-            _append_blend_attachment(att, rig, att["bone"], actor_col, assets_root)
+            _append_blend_attachment(att, rig, att["bone"], target_col, assets_root)
         else:
             raise ValueError(f"Unsupported attachment type: {att_type!r}")
 
@@ -1790,6 +2001,36 @@ def build_hero_blend(
         entry["turnaround"] = str(turnaround_path)
         entry["turnaround_sha256"] = sha256_file(turnaround_path)
 
+    if base_turnarounds:
+        base_turnaround_path = out_dir / f"{clean_actor}_base_turnaround.png"
+        col_snapshots = [
+            (col, col.hide_render)
+            for layer_name, col in layer_cols.items()
+            if layer_name != "base_body"
+        ]
+        mask_snapshots = [
+            (mod, mod.show_render, mod.show_viewport)
+            for mod in bm.modifiers
+            if _is_clothing_mask_modifier(mod)
+        ]
+        try:
+            for col, _ in col_snapshots:
+                col.hide_render = True
+            for mod, _, _ in mask_snapshots:
+                mod.show_render = False
+                mod.show_viewport = False
+            bpy.context.view_layer.update()
+            _render_turnaround(clean_actor, target_height, base_turnaround_path)
+        finally:
+            for col, prev_hide in col_snapshots:
+                col.hide_render = prev_hide
+            for mod, prev_render, prev_viewport in mask_snapshots:
+                mod.show_render = prev_render
+                mod.show_viewport = prev_viewport
+            bpy.context.view_layer.update()
+        entry["base_turnaround"] = str(base_turnaround_path)
+        entry["base_turnaround_sha256"] = sha256_file(base_turnaround_path)
+
     return entry
 
 
@@ -1802,6 +2043,7 @@ def build_heroes(
     mpfb_data: Path | None = None,
     studio: Path | None = None,
     turnarounds: bool = False,
+    base_turnarounds: bool = False,
 ) -> dict[str, Any]:
     """Validate spec, build requested hero rig .blend files, and write heroes_receipt.json."""
     spec = validate_hero_spec(raw_spec)
@@ -1827,6 +2069,7 @@ def build_heroes(
             mpfb_data=mpfb_data,
             studio=studio,
             turnarounds=turnarounds,
+            base_turnarounds=base_turnarounds,
         )
 
     receipt = {
@@ -1863,6 +2106,7 @@ def cli(argv: list[str] | None = None) -> int:
     build_p.add_argument("--assets-root", type=Path, default=None)
     build_p.add_argument("--mpfb-data", type=Path, default=None)
     build_p.add_argument("--turnarounds", action="store_true")
+    build_p.add_argument("--base-turnarounds", action="store_true")
 
     args = parser.parse_args(argv)
     if args.command == "validate":
@@ -1878,6 +2122,7 @@ def cli(argv: list[str] | None = None) -> int:
             assets_root=args.assets_root,
             mpfb_data=args.mpfb_data,
             turnarounds=args.turnarounds,
+            base_turnarounds=args.base_turnarounds,
         )
         print(json.dumps(receipt, indent=2))
         return 0

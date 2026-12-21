@@ -75,7 +75,12 @@ class HeroRigsValidationTests(unittest.TestCase):
                             "rgba": [0.035, 0.038, 0.045, 1.0],
                             "displace": 0.012,
                             "subdiv": 2,
-                        }
+                        },
+                        {
+                            "asset": "beard01",
+                            "rgba": [0.2, 0.2, 0.2, 1.0],
+                            "layer": "base_body",
+                        },
                     ],
                     attachments=[
                         {
@@ -87,6 +92,7 @@ class HeroRigsValidationTests(unittest.TestCase):
                             "name": "Cloak",
                             "type": "cloak",
                             "hood": True,
+                            "wrap_front": True,
                             "rgba": [0.08, 0.09, 0.11, 1.0],
                             "trim_rgba": [0.65, 0.52, 0.22, 1.0],
                         },
@@ -106,10 +112,16 @@ class HeroRigsValidationTests(unittest.TestCase):
                             "rgba": [0.48, 0.06, 0.07, 1.0],
                         },
                         {
+                            "name": "CoatSkirt",
+                            "type": "coat_skirt",
+                            "rgba": [0.04, 0.04, 0.05, 1.0],
+                        },
+                        {
                             "name": "Pipe",
                             "type": "blend",
                             "blend_path": "props/pipe.blend",
                             "collection": "BriarPipe",
+                            "center_origin": True,
                             "scale": 0.85,
                             "offset": [0.0, -0.05, 0.01],
                             "rotation_deg": [0.0, 15.0, 0.0],
@@ -132,17 +144,33 @@ class HeroRigsValidationTests(unittest.TestCase):
         self.assertEqual(w["clothes"][0]["roughness"], 0.85)
         self.assertEqual(w["clothes"][0]["displace"], 0.012)
         self.assertEqual(w["clothes"][0]["subdiv"], 2)
+        self.assertEqual(w["clothes"][0]["layer"], "underlayer")
+        self.assertEqual(w["clothes"][1]["layer"], "base_body")
 
         by_name = {att["name"]: att for att in w["attachments"]}
         self.assertEqual(by_name["Hat"]["bone"], "head")
+        self.assertEqual(by_name["Hat"]["layer"], "headgear")
         self.assertEqual(by_name["Hat"]["brim_radius"], 0.22)
         self.assertEqual(by_name["Cloak"]["bone"], "spine01")
+        self.assertEqual(by_name["Cloak"]["layer"], "outerwear")
         self.assertTrue(by_name["Cloak"]["hood"])
+        self.assertTrue(by_name["Cloak"]["wrap_front"])
         self.assertEqual(by_name["Collar"]["bone"], "neck01")
+        self.assertEqual(by_name["Collar"]["layer"], "outerwear")
         self.assertEqual(by_name["Collar"]["flare"], 1.32)
         self.assertEqual(by_name["Tail"]["bone"], "pelvis")
+        self.assertEqual(by_name["Tail"]["layer"], "base_body")
         self.assertEqual(by_name["Scarf"]["bone"], "neck01")
+        self.assertEqual(by_name["Scarf"]["layer"], "outerwear")
+        self.assertEqual(by_name["CoatSkirt"]["bone"], "spine05")
+        self.assertEqual(by_name["CoatSkirt"]["layer"], "outerwear")
+        self.assertEqual(by_name["CoatSkirt"]["length"], 0.78)
+        self.assertEqual(by_name["CoatSkirt"]["waist_radius"], 0.185)
+        self.assertEqual(by_name["CoatSkirt"]["hem_flare"], 1.55)
+        self.assertEqual(by_name["CoatSkirt"]["front_gap_deg"], 36.0)
         self.assertEqual(by_name["Pipe"]["bone"], "head")
+        self.assertEqual(by_name["Pipe"]["layer"], "props")
+        self.assertTrue(by_name["Pipe"]["center_origin"])
         self.assertEqual(by_name["Pipe"]["scale"], [0.85, 0.85, 0.85])
         self.assertEqual(by_name["Pipe"]["collection"], "BriarPipe")
 
@@ -250,6 +278,8 @@ class HeroRigsValidationTests(unittest.TestCase):
             [{"asset": "shirt", "rgba": [0.5, 0.5, 0.5, 1.0], "subdiv": True}],
             [{"asset": "shirt", "rgba": [0.5, 0.5, 0.5, 1.0], "displace": 0.15}],
             [{"asset": "shirt", "rgba": [0.5, 0.5, 0.5, 1.0], "displace": float("nan")}],
+            [{"asset": "shirt", "rgba": [0.5, 0.5, 0.5, 1.0], "layer": "weapons"}],
+            [{"asset": "shirt", "rgba": [0.5, 0.5, 0.5, 1.0], "layer": 123}],
         ):
             with self.assertRaises(ValueError):
                 hero_rigs.validate_hero_spec(
@@ -258,6 +288,7 @@ class HeroRigsValidationTests(unittest.TestCase):
 
         bad_attachment_lists = [
             [{"name": "a", "type": "wings", "rgba": [1, 1, 1, 1]}],
+            [{"name": "c", "type": "cloak", "layer": "bad_layer", "rgba": [1, 1, 1, 1]}],
             [
                 {"name": "Cloak", "type": "cloak", "rgba": [1, 1, 1, 1]},
                 {"name": "cloak", "type": "scarf", "rgba": [1, 1, 1, 1]},
@@ -275,12 +306,18 @@ class HeroRigsValidationTests(unittest.TestCase):
             [{"name": "p", "type": "blend", "blend_path": "/abs/a.blend"}],
             [{"name": "p", "type": "blend", "blend_path": "~/a.blend"}],
             [{"name": "p", "type": "blend", "blend_path": "props/not_a_blend.txt"}],
+            [{"name": "p", "type": "blend", "blend_path": "a.blend", "center_origin": "yes"}],
             [{"name": "p", "type": "blend", "blend_path": "a.blend", "scale": 0.0}],
             [{"name": "p", "type": "blend", "blend_path": "a.blend", "scale": [1.0, -1.0, 1.0]}],
             [{"name": "p", "type": "blend", "blend_path": "a.blend", "offset": [1.0, 2.0]}],
             [{"name": "p", "type": "blend", "blend_path": "a.blend", "rotation_deg": [0.0, float("inf"), 0.0]}],
             [{"name": "c", "type": "cloak", "hood": "yes", "rgba": [1, 1, 1, 1]}],
+            [{"name": "c", "type": "cloak", "wrap_front": 1, "rgba": [1, 1, 1, 1]}],
             [{"name": "c", "type": "collar", "flare": 2.0, "rgba": [1, 1, 1, 1]}],
+            [{"name": "cs", "type": "coat_skirt", "length": 0.2, "rgba": [1, 1, 1, 1]}],
+            [{"name": "cs", "type": "coat_skirt", "waist_radius": 0.5, "rgba": [1, 1, 1, 1]}],
+            [{"name": "cs", "type": "coat_skirt", "hem_flare": 2.5, "rgba": [1, 1, 1, 1]}],
+            [{"name": "cs", "type": "coat_skirt", "front_gap_deg": 5.0, "rgba": [1, 1, 1, 1]}],
             [{"name": "t", "type": "tail", "tip_radius": 0.05, "rgba": [1, 1, 1, 1]}],
             [
                 {
@@ -661,6 +698,11 @@ class HeroRigsLookupAndHelperTests(unittest.TestCase):
                     turn.write_bytes(f"png:{actor}".encode())
                     out["turnaround"] = str(turn)
                     out["turnaround_sha256"] = hero_rigs.sha256_file(turn)
+                if kwargs.get("base_turnarounds"):
+                    bturn = target_dir / f"{actor}_base_turnaround.png"
+                    bturn.write_bytes(f"base_png:{actor}".encode())
+                    out["base_turnaround"] = str(bturn)
+                    out["base_turnaround_sha256"] = hero_rigs.sha256_file(bturn)
                 return out
 
             with patch.object(
@@ -678,14 +720,17 @@ class HeroRigsLookupAndHelperTests(unittest.TestCase):
                             "--actors",
                             "wulfric",
                             "--turnarounds",
+                            "--base-turnarounds",
                         ]
                     )
                 self.assertEqual(rc, 0)
                 self.assertEqual(mock_build.call_count, 1)
+                self.assertTrue(mock_build.call_args.kwargs["base_turnarounds"])
                 receipt = json.loads(buf.getvalue())
                 self.assertEqual(receipt["schema_version"], 1)
                 self.assertEqual(list(receipt["heroes"].keys()), ["Wulfric"])
                 self.assertIn("turnaround_sha256", receipt["heroes"]["Wulfric"])
+                self.assertIn("base_turnaround_sha256", receipt["heroes"]["Wulfric"])
                 self.assertEqual(
                     json.loads((out_dir / "heroes_receipt.json").read_text(encoding="utf-8")),
                     receipt,
@@ -693,3 +738,50 @@ class HeroRigsLookupAndHelperTests(unittest.TestCase):
 
                 with self.assertRaises(ValueError):
                     hero_rigs.build_heroes(raw_spec, out_dir, actors=["UnknownHero"])
+
+    def test_is_clothing_mask_modifier_preserves_helper_masks(self):
+        helper_hg = SimpleNamespace(type="MASK", name="HideHelper", vertex_group="HelperGeometry")
+        helper_body = SimpleNamespace(type="MASK", name="Hide helpers", vertex_group="body")
+        cloth_mask = SimpleNamespace(type="MASK", name="delete_suit", vertex_group="delete_suit")
+        subsurf = SimpleNamespace(type="SUBSURF", name="Subdiv", vertex_group="")
+
+        self.assertFalse(hero_rigs._is_clothing_mask_modifier(helper_hg))
+        self.assertFalse(hero_rigs._is_clothing_mask_modifier(helper_body))
+        self.assertFalse(hero_rigs._is_clothing_mask_modifier(subsurf))
+        self.assertTrue(hero_rigs._is_clothing_mask_modifier(cloth_mask))
+
+    def test_render_turnaround_restores_world_and_camera_on_error(self):
+        prev_world = SimpleNamespace(name="PrevWorld")
+        prev_cam = SimpleNamespace(name="PrevCam")
+        removed_worlds: list[object] = []
+
+        class BoomWorld:
+            def __init__(self, name):
+                self.name = name
+
+            @property
+            def use_nodes(self):
+                return False
+
+            @use_nodes.setter
+            def use_nodes(self, _val):
+                raise RuntimeError("boom world")
+
+        scene = SimpleNamespace(world=prev_world, camera=prev_cam)
+        fake_bpy = SimpleNamespace(
+            context=SimpleNamespace(scene=scene),
+            data=SimpleNamespace(
+                worlds=SimpleNamespace(
+                    new=lambda name: BoomWorld(name),
+                    remove=lambda w: removed_worlds.append(w),
+                ),
+            ),
+        )
+        fake_mathutils = SimpleNamespace(Vector=lambda v: v)
+        with TemporaryDirectory() as tmp:
+            with patch.dict(sys.modules, {"bpy": fake_bpy, "mathutils": fake_mathutils}):
+                with self.assertRaisesRegex(RuntimeError, "boom world"):
+                    hero_rigs._render_turnaround("Test", 1.7, Path(tmp) / "t.png")
+        self.assertIs(scene.world, prev_world)
+        self.assertIs(scene.camera, prev_cam)
+        self.assertEqual(len(removed_worlds), 1)
