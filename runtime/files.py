@@ -7,6 +7,7 @@ from pathlib import Path
 import re
 import subprocess
 import sys
+from urllib.parse import unquote, urlsplit
 
 
 def read(path):
@@ -26,8 +27,48 @@ def missing_tracked(repo):
                 yield repo / name
 
 
+def linked_files(doc):
+    if not doc.is_file():
+        return
+    for target in re.findall(r"\]\(\s*(<[^>]+>|[^\s)]+)", doc.read_text(encoding="utf-8")):
+        link = urlsplit(target.strip("<>"))
+        if link.path and not link.scheme and not link.netloc:
+            path = Path(os.path.normpath(doc.parent / unquote(link.path)))
+            if not path.is_dir():
+                yield path
+
+
+def skill_files(names):
+    if (
+        not isinstance(names, list)
+        or "campaign-comic" not in names
+        or any(not isinstance(n, str) or not re.fullmatch(r"[\w-]+", n) for n in names)
+        or len(set(names)) != len(names)
+    ):
+        raise ValueError(
+            "Campaign/production.json agent_skills must list unique directory "
+            "names including campaign-comic"
+        )
+    yield Path("AGENTS.md")
+    yield from linked_files(Path("AGENTS.md"))
+    for name in names:
+        base = "Studio/Skills" if name == "campaign-comic" else "Campaign/skills"
+        folder = Path(base) / name
+        canonical = folder / "SKILL.md"
+        discovery = Path(".agents/skills") / name / "SKILL.md"
+        yield canonical
+        yield discovery
+        if discovery.is_file() and discovery.resolve() != canonical.resolve():
+            raise ValueError(f"{discovery} must point to {canonical}")
+        yield from linked_files(canonical)
+        for reference in folder.glob("references/*.md"):
+            yield from linked_files(reference)
+
+
 def published(config):
     yield from missing_tracked(Path("."))
+    if "agent_skills" in config:
+        yield from skill_files(config["agent_skills"])
     yield Path("Campaign/style.json")
     if config.get("storage"):
         yield Path("Campaign/assets.lock")

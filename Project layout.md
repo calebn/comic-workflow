@@ -7,6 +7,7 @@ Each series has its own checkout. Git holds the series rules, templates, and rel
 | Path | Contents | Storage |
 | --- | --- | --- |
 | `README.md`, `Issue guide.md`, `AGENTS.md` | Reader entry, production workflow, and project instructions | Git |
+| `.agents/skills/<name>` | Relative links to the shared workflow and series skills | Git |
 | `comic` | Series launcher copied from [starter/comic](starter/comic). The checker lives in [runtime/files.py](runtime/files.py). | Git |
 | `Campaign/` | Series bible, direction, identity profiles, style, production settings, and asset pointers | Git |
 | `Campaign/rules/`, `Campaign/tests/`, `Campaign/skills/` | Series checks, regression tests, and reviewer instructions | Git |
@@ -53,6 +54,19 @@ Keep the shot path in `panels.tsv` current. A geometry folder identifies the exa
 ## Published issues
 
 Use three digits for each issue directory. Each released `Issues/NNN/` contains a README, `Cover.png`, and `reader-layout.json`. Each layout entry needs a matching pair, starting with `Pages/01.png` and `Lettering/01.json`. Keep working files and review notes private.
+
+## Agent setup
+
+For an existing comic, keep the series instructions in `AGENTS.md` and link to [the shared instructions](AGENTS.md#using-any-agent). The [starter](starter/AGENTS.md) shows the paths as they appear in a series. Keep the shared skill in Studio and each series skill in `Campaign/skills/<name>/SKILL.md`. Put provider settings in the skill’s optional `agents/` directory. Keep personal skills and private sources outside the series repository.
+
+Declare the required skills in `Campaign/production.json`. A new series starts with `"agent_skills": ["campaign-comic"]`. To add a series skill such as `wardrobe`, add its name to the list and link its directory from the series root.
+
+```sh
+ln -s ../../Campaign/skills/wardrobe .agents/skills/wardrobe
+./comic files
+```
+
+Both file checks validate the series entry point, declared skill links and local file references in the skill instructions. A missing or misdirected link needs repair even if the agent can open the original file. Use a checkout that preserves symbolic links. Older series without `agent_skills` keep their existing file checks.
 
 ## Check a checkout
 
