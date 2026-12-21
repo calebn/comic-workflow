@@ -36,9 +36,9 @@ Set `"rules": true` only in a trusted campaign. This loads Python code from `Cam
 | `review` | [Panel review](panel_review.py) adds `frame_details(spec)` to the snapshot, appends `staging_prompt(frame)`, displays `review_label(frame)` and calls `review_staging(report, frame, check_fields)` to validate the observations. |
 | `details` | [Geometry](geometry.py) uses `OWNERS`, `check_cast`, `needs_guide`, `archive_pose`, `assets`, `projection`, `costume_pass`, `renderer` and `check_design` to plan, fingerprint and render rigid features. Keep artist-specific model input files and the approval criteria in the campaign. |
 
-For additional panel reviews, implement `art_tasks(frame)` and `art_cast(row, profiles)` in the review module. The first returns instructions keyed by assigned reviewer role. The second identifies the visible cast. The workflow includes both in the panel snapshot. Validate the reports with `check_art(report, cast, check_fields)` and yield repair routes and findings from `art_repairs(report, cast)`.
+The standard panel review requires explicit `face_likeness` observations for every visible character. For additional panel reviews, implement `art_tasks(frame)` and `art_cast(row, profiles)` in the review module. The first returns instructions keyed by assigned reviewer role. The second identifies the visible cast. The workflow includes both in the panel snapshot. The workflow runs the standard `face_likeness` check with `art_cast`. Validate the reports with `check_art(report, cast, check_fields)` and yield repair routes and findings from `art_repairs(report, cast)`.
 
-For standalone studies, supply initial fields with `standalone_template()` and validate the completed evidence with `check_standalone(notes, check_fields)`. Series without these hooks keep the standard review.
+For standalone studies, supply initial fields with `standalone_template()` and validate the completed evidence with `check_standalone(notes, check_fields)`. The standard standalone cast and face-likeness review also applies when these hooks are present.
 
 Keep these modules importable without Blender. Raise a descriptive `ValueError` for an invalid shot or an incomplete observation. The model subprocess receives the campaign rules directory on its Python search path. Run it through the stage or geometry command.
 
@@ -51,6 +51,40 @@ Keep these modules importable without Blender. Raise a descriptive `ValueError` 
 `stage` calls `prop_views.py --skeleton` for shots with humanoids. Standard rigs follow the bone names in [pose_trace.py](pose_trace.py) and have deformed meshes with Foot.L and Foot.R vertex groups. Series rules may name nonhuman rigs in `staging.NON_BIPEDS` and supply additional projected figures through `staging.extra_chains(scene, spec)` as actor → chain → world points. Those figures still need visual review. Keep the studies private.
 
 `rough` and `ready` read the current Blender hash, shot fingerprint, measured pose and projected trace. [Pose checks](pose_check.py) flag extreme bends and near intersections of selected limb and torso segments. They probe the set beneath each boot and compare shared actors in world coordinates. Contact tolerance is 6% of leg length and held-joint tolerance is 8%. These are adjustable screening heuristics in the code. Small gaps, twist, cloth, uneven ground, carried weight and intent require an alternate view and a visual read. No physics simulation or mesh collision proof is implied.
+
+## Page layout review
+
+Use `Layout review.json` in a new or revised edition. The manifest describes drawn art on the final page, in proof pixels measured from the top left. Store one entry for each page. Page dimensions must match the proof image. Paths are relative to the manifest.
+
+```json
+{
+  "pages": {
+    "01": {
+      "size": [1024, 1536],
+      "proof": "Pages/01.png",
+      "style": "traditional",
+      "panels": [
+        {"id": "S01-001", "source": "Panels/S01-001/clean.png", "box": [10, 10, 1004, 750], "fit": "crop"},
+        {"id": "S01-002", "source": "Panels/S01-002/clean.png", "box": [10, 770, 1004, 756], "fit": "crop"}
+      ]
+    }
+  }
+}
+```
+
+Each `id` must match one panel in `panels.tsv` and occur exactly once on its indexed page. Each `box` gives `[left, top, width, height]`. Use the actual drawing frame. `crop` fills the entire frame with cropped art. `contain` fits the source image inside the frame, preserving its aspect ratio and centering it. `exact` fills a frame that matches the source aspect ratio. Omit solid backgrounds and empty backing layers. The measurement uses the union of the artwork's actual rectangular footprints so overlap cannot artificially increase coverage. The tool checks placement geometry. Inspect the proof for empty areas inside a painting, clipping masks, and reading order.
+
+Run the inspection command.
+
+```sh
+.lettering/bin/python tools/layout_review.py "$ed/Layout review.json" --inspect
+```
+
+The report gives actual panel bounds, frame fill, page coverage, largest empty rectangle and layout findings. It flags coverage below 85%, contain-fit coverage below 90% of a frame, overlap, and `style: "nontraditional"`. Empty rectangles covering at least 6% of the page trigger a finding when they span at least 10% of both page dimensions. Long blank strips also trigger when they span 75% of one dimension and 7.5% of the other. These are screening thresholds for modest gutters and margins. Review the actual composition as well.
+
+For a deliberate exception, add a `reason` to its page record describing the storytelling purpose. Add a `review` object with `reviewer`, `page` and `phone` strings for the reviewer's name and actual full-page and phone observations. Copy the page's current `digest` from `--inspect` into `review.digest` after writing the reason. The digest binds the placement, source artwork, reason, and final proof. A changed input requires another review. Run the command without `--inspect` to verify the manifest against `panels.tsv` and `Pages/`. For a separate candidate folder, use `--index` and `--pages-dir` to name those inputs explicitly. `comic issue` requires the manifest for delivery.
+
+During migration to this workflow, `Campaign/production.json` may record `layout_review_migration` for exact edition paths that passed the prior signed proof checks. Each value is a frozen SHA-256 digest of the actual signed page proofs, panel index, reader layout and review records. Any change to those inputs requires a complete layout manifest. Never add new migration entries to bypass the layout review on new or revised pages. Unsigned historical editions can be inspected using their existing files.
 
 ## Verification
 

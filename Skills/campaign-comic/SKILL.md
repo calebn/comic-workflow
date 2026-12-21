@@ -44,6 +44,6 @@ For every narrative sequence, run the silent storytelling check in [blocking](re
 
 ## Close the loop
 
-Record each finding against a panel ID or asset path with visible evidence, consequence, proposed correction and retest. Combine duplicate findings. Use pending, revise, uncertain or pass. Correct clear defects when editing is authorized. If a repair repeats the error, change the reference, pose, framing or crop. Preserve the last good version. Keep genuine uncertainties open and continue independent work. Record new enduring decisions in the appropriate source guide and test their failure mode where practical.
+Record each finding against a panel ID or asset path with visible evidence, consequence, proposed correction and retest. Combine duplicate findings. Use pending, revise, uncertain or pass. Correct clear defects when editing is authorized. Follow the [progress-based repair loop](references/identity.md#judge-once-then-repair). Keep improvements without regressions and record actual repair attempts. Keep genuine uncertainties open and continue independent work. Record new enduring decisions in the appropriate source guide and test their failure mode where practical.
 
 Run the relevant checks from the repository. Report the scope checked, remaining uncertainty and links. Treat staging as an interpretation. A reviewed board permits illustration, never automatic acceptance of the final art.

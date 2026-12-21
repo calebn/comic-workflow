@@ -60,6 +60,19 @@ def location(name):
     return card
 
 
+def surface_cues(card, environment):
+    """Resolve only the current visible states, including still or hidden holds."""
+    cues = {}
+    for field, variants in card.get("surface_cues", {}).items():
+        if field not in card["states"] or set(variants) != set(card["states"][field]):
+            raise ValueError(f"Specify surface cues for every {field} state")
+        cue = variants[environment[field]]
+        if not isinstance(cue, str) or not cue.strip():
+            raise ValueError(f"Describe the visible surface or deliberate hold for {field}")
+        cues[field] = cue
+    return cues
+
+
 def state(name, card, shot, beat):
     key = beat["id"]
     if shot and (shot.get("set") != name or shot.get("continuity_version") != 1):
@@ -81,6 +94,9 @@ def state(name, card, shot, beat):
             raise ValueError(
                 f"{key} choose {field} from {card['states'][field]} or revise the set card"
             )
+    cues = surface_cues(card, env)
+    if cues and source.get("surface_cues") != cues:
+        raise ValueError(f"{key} match the current material and motion before rendering: {cues}")
     if card["hinges"]:
         angle = source.get("door_angle")
         if type(angle) not in (int, float) or not 0 <= angle <= math.pi:

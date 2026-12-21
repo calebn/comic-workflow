@@ -37,3 +37,14 @@ Track persistent light sources across transient changes. Tie each source to the 
 Each review JSON has `panel`, `phase` (`guide` or `ink`), `snapshot`, `reviewer`, and `status` (`pass`, `revise`, or `uncertain`). Write an observation in each of `direction`, `shadow`, `value`, `depth`, and `continuity`. Include `repair` for `revise` or `uncertain`. Use a reviewer identity distinct from the lighting author named in the packet. The review command records an attestation. The reviewer must actually inspect the pixels.
 
 The receipt binds the guide set to the indexed shot, posed Blender bytes, lighting inputs, image hashes and renderer. The review snapshots also bind neighboring location states and, for ink, the target and neighboring images. Rerender stale guides. A fresh render leaves guide and ink review pending until someone records each result.
+
+## Check interior sightlines before ink
+
+A section drawing can establish marks and distances. Label it as a cutaway and keep it out of the illustration references unless the script explicitly calls for that view. For an interior shot, restore the complete enclosing set, including nearer walls, floor slabs, overhead flights and rails. Check render visibility, camera clipping and the actual opening from a second angle. Record the camera position, lens or projection, and which subjects and landmarks remain visible in the enclosed render.
+
+If the camera sees through a solid surface, keep the cast marks and move the camera into the room or a real opening. Use the preceding shot to establish a landmark that falls outside the new view. Document unusually wide projections and check for distorted figures at the edges. Compare the ink and lettered phone proof with the enclosed render. Send exposed floor edges, missing walls and impossible sightlines back to blocking.
+
+
+## Matching a detail to the wider view
+
+For a close-up that continues an action, compare both shots side by side before inking and repeat on the final crops. Identify the same surface and its fixed landmarks. Trace the visible limb from elbow through wrist to contact, including side, direction and finger count. Explain a changed projection with the camera or a visible intervening action. Reframe a mismatched guide before using it again. Check the recorded description for color, material and motion. Distinguish an inferred lighting color from a stated object color.

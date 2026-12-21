@@ -7,6 +7,7 @@ import subprocess
 import sys
 from pathlib import Path
 
+import appearance
 import character_state
 import geometry
 import identity
@@ -55,6 +56,7 @@ def art(path, refs=None):
         [sha(path), [(r, sha(path.parent / r)) for r in notes["references"]]]
     )
     if refs is not None:
+        notes.update(appearance.standalone_template())
         if getattr(review_rules, "standalone_template", None):
             notes.update(review_rules.standalone_template())
         create(report, dict(notes, digest=digest))
@@ -62,6 +64,10 @@ def art(path, refs=None):
     if notes.get("digest") != digest:
         raise ValueError("Art or reference changed. Prepare another review")
     review_entry(path.name, notes)
+    cast = appearance.standalone_cast(notes, check_fields)
+    appearance.check(appearance.notes(notes, cast, "face_likeness"), check_fields)
+    for _, item in appearance.repairs(appearance.notes(notes, cast, "face_likeness")):
+        raise ValueError(f"{item['department']} needs review. {item['repair']}")
     if getattr(review_rules, "check_standalone", None):
         review_rules.check_standalone(notes, check_fields)
     return f"Reviewed {path}"
@@ -282,11 +288,13 @@ def main():
             shot = rows[a.panel]["shot_file"]
             if shot:
                 print((path / shot).with_suffix(".png"))
+                for field, cue in load(path / shot).get("surface_cues", {}).items():
+                    print(f"Surface · {field} · {cue}")
         for key in [a.panel] if a.panel else coverage:
             profiles = identity.profiles(path, rows[key])
             identity.source(profiles)
             for actor, record in profiles.items():
-                print(f"{key} · {actor} · " + " | ".join(record["references"]))
+                print(f"{key} · {actor} · " + " | ".join(identity.portrait_first(record)))
                 for trait, target in record["traits"].items():
                     print(f"  {trait} · {target['value']} · {target['guide']}")
         label = (

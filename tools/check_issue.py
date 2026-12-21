@@ -7,8 +7,9 @@ import sys
 from collections import Counter
 from pathlib import Path
 
+import layout_review
 from scene_review import ARCHIVE, ROOT, ready
-from series import MASTER, UNREVIEWED
+from series import LAYOUT_MIGRATION, MASTER, UNREVIEWED
 
 
 def require(test, message):
@@ -74,6 +75,18 @@ def check(issue):
         review(issue, rows)
         from panel_review import verify_rounds
         verify_rounds(issue, {r["panel_id"]: r for r in rows})
+    layout = issue / layout_review.MANIFEST
+    if layout.is_file():
+        layout_review.check(
+            layout, {page: issue / "Pages" / f"{page}.png" for page in actual},
+            layout_review.panel_index(rows),
+        )
+    elif (
+        issue.resolve() in UNREVIEWED
+        or issue.resolve() not in LAYOUT_MIGRATION
+        or layout_review.legacy_digest(issue, rows) != LAYOUT_MIGRATION[issue.resolve()]
+    ):
+        raise ValueError(f"Missing required {layout_review.MANIFEST} for current issue proofs")
     return f"{len(counts)} pages, {len(rows)} panels, {states['flat']} flat, {states['layered']} layered, {len(shots)} referenced shots"
 
 
