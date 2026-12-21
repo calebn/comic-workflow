@@ -57,6 +57,65 @@ class FileCheckTests(unittest.TestCase):
         self.assertIn("Issues/042/Pages/01.png", result.stderr)
         self.assertNotIn("Studio", result.stderr)
 
+    def test_declared_skills_in_both_checkout_modes(self):
+        self.write(
+            "Campaign/production.json", {"agent_skills": ["campaign-comic", "wardrobe"]}
+        )
+        self.write("Studio/Art/Characters/Identity.json", {})
+        self.write("Studio/Art/Sources/Pilot.png")
+        self.write("Studio/Art/Lettering/Voice.ttf")
+        agents = self.write("AGENTS.md", "[Studio](Studio/AGENTS.md) [Rules](Campaign/)")
+        instructions = self.write("Studio/AGENTS.md")
+        comic = self.write(
+            "Studio/Skills/campaign-comic/SKILL.md", "[Guide](references/start.md)"
+        )
+        self.write(
+            "Studio/Skills/campaign-comic/references/start.md",
+            "[Layout](../../../Project%20layout.md#intro) [Here](#here) [Web](https://example.org)",
+        )
+        layout = self.write("Studio/Project layout.md")
+        wardrobe = self.write("Campaign/skills/wardrobe/SKILL.md", "[Fit](fit.md)")
+        fit = self.write("Campaign/skills/wardrobe/fit.md")
+        discovery = self.root / ".agents/skills"
+        discovery.mkdir(parents=True)
+        (discovery / "campaign-comic").symlink_to(comic.parent)
+        alias = discovery / "wardrobe"
+        alias.symlink_to(wardrobe.parent)
+        for args in ((), ("--production",)):
+            result = self.check(*args)
+            self.assertEqual(result.returncode, 0, result.stderr)
+        instructions.unlink()
+        self.assertIn("Studio/AGENTS.md", self.check().stderr)
+        alias.unlink()
+        alias.symlink_to(comic.parent)
+        result = self.check()
+        self.assertNotEqual(result.returncode, 0)
+        self.assertIn(".agents/skills/wardrobe/SKILL.md", result.stderr)
+        alias.unlink()
+        for path in (agents, layout, fit, comic):
+            path.unlink()
+        for args in ((), ("--production",)):
+            result = self.check(*args)
+            self.assertNotEqual(result.returncode, 0)
+            for path in (agents, layout, fit, comic, alias / "SKILL.md"):
+                self.assertIn(str(path.relative_to(self.root)), result.stderr)
+
+    def test_invalid_skill_declarations(self):
+        for names in (
+            None,
+            [],
+            "campaign-comic",
+            ["wardrobe"],
+            ["campaign-comic"] * 2,
+            ["campaign-comic", "../escape"],
+            ["campaign-comic", {}],
+        ):
+            with self.subTest(names=names):
+                self.write("Campaign/production.json", {"agent_skills": names})
+                result = self.check()
+                self.assertNotEqual(result.returncode, 0)
+                self.assertIn("agent_skills", result.stderr)
+
     def test_first_script_needs_no_storage_models_or_fonts(self):
         (self.root / "Campaign/Identity.json").unlink()
         self.write("Campaign/style.json", {"title": "Test"})

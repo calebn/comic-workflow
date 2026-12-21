@@ -11,11 +11,15 @@ Start in a Git repository for the new comic. Give it its own series directory an
 ```sh
 git submodule add https://github.com/calebn/comic-workflow.git Studio
 cp Studio/starter/comic ./comic
-mkdir -p Campaign
+cp Studio/starter/AGENTS.md ./AGENTS.md
+mkdir -p Campaign .agents/skills
+ln -s ../../Studio/Skills/campaign-comic .agents/skills/campaign-comic
 printf '%s\n' '{"title":"North & South","reader_slug":"north-south"}' > Campaign/style.json
-printf '%s\n' '{"edition":"Issues/Pilot"}' > Campaign/production.json
+printf '%s\n' '{"edition":"Issues/Pilot","agent_skills":["campaign-comic"]}' > Campaign/production.json
 ./comic files
 ```
+
+Commit the root `AGENTS.md`, skill link, launcher, campaign settings and Studio pin together. If your agent skips automatic discovery, ask it to read the root `AGENTS.md`. See [agent setup](Project%20layout.md#agent-setup) to upgrade an existing series or add reviewers.
 
 Use a new directory for each issue. Keep working art and drafts outside public Git history. Record your cast in `Campaign/Identity.json`, your visual and editorial decisions in `Campaign/Direction.md`, and your production choices in `Campaign/production.json`. See the [configuration guide](tools/README.md) before adding custom model checks.
 
