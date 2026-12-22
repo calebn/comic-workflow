@@ -464,6 +464,71 @@ class PromptBuilderTests(unittest.TestCase):
                     self.assertIn("krustus_char", out)
                     self.assertIn("crimson plume feather tucked into viewer's left hatband", out)
 
+    def test_raised_hood_overrides_appearance_and_hair(self):
+        aethel = {
+            "trigger": "aethel_char",
+            "pass1_appearance": "slender half-elf ranger with pointed elf ears",
+            "appearance": "slender half-elf ranger with emerald eyes and pointed elf ears",
+            "pass1_raised_hood_appearance": "slender hooded ranger",
+            "raised_hood_appearance": "slender hooded ranger with emerald eyes",
+            "hair": "long braided auburn hair",
+            "raised_hood_hair": "",
+            "wardrobe": "moss-green travel cloak",
+        }
+
+        lowered_p2 = prompt_builder.compose_character_prompt(
+            aethel,
+            angle_label="three-quarter bust",
+            camera_azimuth_deg=38.0,
+            hood_state="lowered",
+            prompt_pass="pass2",
+        )
+        self.assertIn("pointed elf ears", lowered_p2)
+        self.assertIn("long braided auburn hair", lowered_p2)
+
+        raised_p2 = prompt_builder.compose_character_prompt(
+            aethel,
+            angle_label="three-quarter bust",
+            camera_azimuth_deg=38.0,
+            hood_state="raised",
+            prompt_pass="pass2",
+        )
+        self.assertIn("slender hooded ranger with emerald eyes", raised_p2)
+        self.assertNotIn("pointed elf ears", raised_p2)
+        self.assertNotIn("long braided auburn hair", raised_p2)
+
+        raised_p1 = prompt_builder.compose_character_prompt(
+            aethel,
+            angle_label="three-quarter bust",
+            camera_azimuth_deg=38.0,
+            hood_state="raised",
+            prompt_pass="pass1",
+        )
+        self.assertIn("slender hooded ranger", raised_p1)
+        self.assertNotIn("emerald eyes", raised_p1)
+        self.assertNotIn("pointed elf ears", raised_p1)
+        self.assertNotIn("long braided auburn hair", raised_p1)
+
+        # Fallback to raised_hood_appearance in pass1 when pass1_raised_hood_appearance is absent
+        no_p1_override = {
+            "pass1_appearance": "elf with pointed elf ears",
+            "appearance": "elf with green eyes and pointed elf ears",
+            "raised_hood_appearance": "hooded ranger with green eyes",
+            "hair": "loose silver hair",
+            "raised_hood_hair": "silver strands framing brow inside hood",
+        }
+        fallback_p1 = prompt_builder.compose_character_prompt(
+            no_p1_override,
+            angle_label="front bust",
+            camera_azimuth_deg=0.0,
+            hood_state="raised",
+            prompt_pass="pass1",
+        )
+        self.assertIn("hooded ranger with green eyes", fallback_p1)
+        self.assertIn("silver strands framing brow inside hood", fallback_p1)
+        self.assertNotIn("pointed elf ears", fallback_p1)
+        self.assertNotIn("loose silver hair", fallback_p1)
+
 
 if __name__ == "__main__":
     unittest.main()

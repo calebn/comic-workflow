@@ -653,6 +653,88 @@ class CompilePanelSpecTests(unittest.TestCase):
             assert loaded_primary.actors[0].character_lora is not None
             self.assertEqual(loaded_primary.actors[0].character_lora.path, primary_hero.resolve())
 
+    def test_pass1_defaults_strict_unknown_keys_action_split_and_raised_hood(self):
+        with TemporaryDirectory() as tmp:
+            root = Path(tmp)
+            passes_path = _write_passes_fixture(
+                root / "passes",
+                actors={"Aethelgard": {"camera_azimuth_deg": 38.0, "head_bbox": [80, 20, 140, 80]}},
+                prop_masks={"Bow": "mask_prop_Bow.png"},
+                prop_bboxes={"Bow": [20, 40, 60, 120]},
+            )
+            profiles = {
+                "Aethelgard": {
+                    "trigger": "aethel_char",
+                    "pass1_appearance": "tall half-elf ranger with pointed elf ears",
+                    "appearance": "tall half-elf ranger with green eyes and pointed elf ears",
+                    "pass1_raised_hood_appearance": "tall hooded ranger",
+                    "raised_hood_appearance": "tall hooded ranger with green eyes",
+                    "hair": "long copper braid",
+                    "raised_hood_hair": "",
+                    "wardrobe": "forest green cloak",
+                }
+            }
+            shot_spec = {
+                "panel_id": "S08-001",
+                "scene_setting": "rainy cobblestone gate",
+                "actors": [
+                    {
+                        "name": "Aethelgard",
+                        "angle_label": "three-quarter head close-up",
+                        "pass1_angle_label": "three-quarter medium figure",
+                        "expression": "watchful focus",
+                        "action": "raising brass lantern in left hand",
+                        "pass2_action": "chin tilted slightly upward",
+                        "hood_state": "raised",
+                    }
+                ],
+                "props": [
+                    {
+                        "name": "Bow",
+                        "prompt": "carved yew recurve bow",
+                    }
+                ],
+            }
+
+            ink_spec, _ = compile_panel_spec.compile_panel(shot_spec, profiles, passes_path)
+            self.assertEqual(ink_spec["pass1"]["image_strength"], 0.27)
+            self.assertEqual(ink_spec["pass1"]["steps"], 10)
+
+            p1_prompt = ink_spec["pass1"]["prompt"]
+            p2_prompt = ink_spec["actors"][0]["prompt"]
+            self.assertIn("three-quarter medium figure", p1_prompt)
+            self.assertNotIn("head close-up", p1_prompt)
+            self.assertIn("raising brass lantern in left hand", p1_prompt)
+            self.assertNotIn("chin tilted slightly upward", p1_prompt)
+            self.assertIn("tall hooded ranger", p1_prompt)
+            self.assertNotIn("pointed elf ears", p1_prompt)
+            self.assertNotIn("long copper braid", p1_prompt)
+
+            self.assertIn("three-quarter head close-up", p2_prompt)
+            self.assertNotIn("raising brass lantern in left hand", p2_prompt)
+            self.assertIn("chin tilted slightly upward", p2_prompt)
+            self.assertIn("tall hooded ranger with green eyes", p2_prompt)
+            self.assertNotIn("pointed elf ears", p2_prompt)
+            self.assertNotIn("long copper braid", p2_prompt)
+
+            # Strict unknown-key rejection across shot_spec, pass1, actors[*], and props[*]
+            bad_cases = [
+                {**shot_spec, "pass1_image_strength": 0.27},
+                {**shot_spec, "pass1": {"image_strength": 0.27, "bogus_pass1": 1}},
+                {
+                    **shot_spec,
+                    "actors": [{"name": "Aethelgard", "unknown_actor_flag": True}],
+                },
+                {
+                    **shot_spec,
+                    "props": [{"name": "Bow", "prompt": "yew bow", "unknown_prop_key": 5}],
+                },
+            ]
+            for bad_shot in bad_cases:
+                with self.subTest(bad_shot=bad_shot):
+                    with self.assertRaisesRegex(ValueError, "Unknown key"):
+                        compile_panel_spec.compile_panel(bad_shot, profiles, passes_path)
+
 
 if __name__ == "__main__":
     unittest.main()

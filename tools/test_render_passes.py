@@ -558,3 +558,133 @@ class RenderPassesTests(unittest.TestCase):
             hero_white_px = int((mask_excl[:, :, 0] > 0.5).sum())
             self.assertGreater(plume_white_px, 20)
             self.assertLess(plume_white_px, hero_white_px)
+
+    def test_matches_object_or_ancestor_stops_before_armature(self):
+        class Node:
+            def __init__(self, name: str, node_type: str = "MESH", parent: "Node | None" = None):
+                self.name = name
+                self.type = node_type
+                self.parent = parent
+
+        arm = Node("MPFB_Regnor", "ARMATURE")
+        shield = Node("Regnor shield", "EMPTY", parent=arm)
+        blue_face = Node("Blue face", "MESH", parent=shield)
+        unrelated_body = Node("Body_Mesh", "MESH", parent=arm)
+
+        self.assertTrue(render_passes._matches_object_or_ancestor(blue_face, ("regnor shield",)))
+        self.assertTrue(render_passes._matches_object_or_ancestor(shield, ("Regnor shield",)))
+        # Must NOT walk past ARMATURE ("MPFB_Regnor") to match "Regnor" on unrelated child meshes
+        self.assertFalse(render_passes._matches_object_or_ancestor(unrelated_body, ("Regnor",)))
+
+        # Cycle safety
+        cyc_a = Node("LoopA", "EMPTY")
+        cyc_b = Node("LoopB", "MESH", parent=cyc_a)
+        cyc_a.parent = cyc_b
+        self.assertFalse(render_passes._matches_object_or_ancestor(cyc_b, ("Missing",)))
+
+    @unittest.skipUnless(_HAS_BPY, "Blender bpy required for parented prop mask and lineart exclusion test")
+    def test_blender_parented_prop_ancestor_matching_for_masks_bboxes_and_lineart(self):
+        import bpy
+        import numpy as np
+
+        with TemporaryDirectory() as tmp:
+            root = Path(tmp)
+            blend_path = root / "parented_prop.blend"
+
+            bpy.ops.wm.read_factory_settings(use_empty=True)
+            scene = bpy.context.scene
+
+            arm_data = bpy.data.armatures.new("MPFB_Hero_Arm")
+            arm_obj = bpy.data.objects.new("MPFB_Hero", arm_data)
+            scene.collection.objects.link(arm_obj)
+
+            # Actor torso mesh on viewer's left
+            bpy.ops.mesh.primitive_cube_add(size=0.5, location=(-0.55, 0.0, 1.0))
+            body_obj = bpy.context.active_object
+            body_obj.name = "Hero_Body"
+            body_obj.parent = arm_obj
+
+            # Parent prop mesh ("Regnor shield") and child mesh ("Blue face") on viewer's right
+            bpy.ops.mesh.primitive_cube_add(size=0.26, location=(0.28, 0.0, 1.0))
+            shield_parent = bpy.context.active_object
+            shield_parent.name = "Regnor shield"
+            shield_parent.parent = arm_obj
+
+            bpy.ops.mesh.primitive_cube_add(size=0.28, location=(0.68, 0.0, 1.0))
+            blue_face = bpy.context.active_object
+            blue_face.name = "Blue face"
+            blue_face.parent = shield_parent
+
+            cam_data = bpy.data.cameras.new("Cam")
+            cam_obj = bpy.data.objects.new("Cam", cam_data)
+            scene.collection.objects.link(cam_obj)
+            cam_obj.location = (0.0, -3.2, 1.0)
+            look_dir = (arm_obj.location - cam_obj.location)
+            look_dir.z = 0.0
+            cam_obj.rotation_euler = look_dir.to_track_quat("-Z", "Y").to_euler()
+            scene.camera = cam_obj
+
+            light_data = bpy.data.lights.new("Key", type="SUN")
+            light_data.energy = 3.0
+            light_obj = bpy.data.objects.new("Key", light_data)
+            scene.collection.objects.link(light_obj)
+            light_obj.location = (0.0, -3.0, 3.0)
+
+            bpy.ops.wm.save_as_mainfile(filepath=str(blend_path))
+
+            out_full = root / "full"
+            render_passes.export_passes(
+                blend_path=blend_path,
+                out_dir=out_full,
+                actors=["Hero"],
+                width=128,
+                height=128,
+            )
+
+            out_prop = root / "with_prop"
+            receipt = render_passes.export_passes(
+                blend_path=blend_path,
+                out_dir=out_prop,
+                actors=["Hero"],
+                width=128,
+                height=128,
+                lineart_exclude="Regnor shield",
+                props="Regnor shield",
+            )
+
+            def _load_rgb(path: Path) -> "np.ndarray":
+                img = bpy.data.images.load(str(path), check_existing=False)
+                try:
+                    arr = np.array(img.pixels[:], dtype=np.float32).reshape(128, 128, 4)
+                    return np.flipud(arr[:, :, :3])
+                finally:
+                    bpy.data.images.remove(img)
+
+            # Both parent ("Regnor shield") and child ("Blue face") contribute to prop_bboxes & mask
+            bbox = receipt["prop_bboxes"]["Regnor shield"]
+            self.assertIsNotNone(bbox)
+            assert bbox is not None
+            x0, y0, x1, y1 = bbox
+            # Parent sits near x~0.28 (center+right) and child extends further right past x=90
+            self.assertGreater(x1 - x0, 28)
+
+            prop_mask = _load_rgb(out_prop / "mask_prop_Regnor_shield.png")
+            white_ys, white_xs = np.nonzero(prop_mask[:, :, 0] > 0.5)
+            self.assertGreater(int(white_xs.size), 200)
+            # Child "Blue face" on right half (x >= 85) is solid white in mask
+            self.assertGreater(int((white_xs >= 85).sum()), 50)
+            # Actor body on left half (x <= 50) is NOT in prop mask
+            self.assertEqual(int((white_xs <= 50).sum()), 0)
+
+            # Freestyle lineart excludes BOTH parent and child "Blue face" while preserving Hero_Body lines
+            line_full = _load_rgb(out_full / "lineart.png")
+            line_excl = _load_rgb(out_prop / "lineart.png")
+            # On right half (Blue face / shield), full lineart has ink that disappears when excluded
+            right_removed = (line_full[:, 70:, 0] < 0.5) & (line_excl[:, 70:, 0] > 0.8)
+            self.assertGreater(int(right_removed.sum()), 20)
+            # On left half (Hero_Body), black Freestyle lines remain intact
+            self.assertGreater(int((line_excl[:, :55, 0] < 0.5).sum()), 20)
+
+
+if __name__ == "__main__":
+    unittest.main()

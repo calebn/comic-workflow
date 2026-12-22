@@ -360,6 +360,27 @@ def _root_armature_name(obj: Any) -> str | None:
     return None
 
 
+def _matches_object_or_ancestor(obj: Any, patterns: Sequence[str]) -> bool:
+    """Return True if obj or any non-armature ancestor matches a case-insensitive substring."""
+    if not patterns:
+        return False
+    folded_patterns = tuple(pat.casefold() for pat in patterns)
+    cur = obj
+    seen: set[str] = set()
+    while cur is not None:
+        raw_name = str(getattr(cur, "name", ""))
+        if raw_name in seen:
+            break
+        seen.add(raw_name)
+        if getattr(cur, "type", None) == "ARMATURE":
+            break
+        folded_name = raw_name.casefold()
+        if any(pat in folded_name for pat in folded_patterns):
+            return True
+        cur = getattr(cur, "parent", None)
+    return False
+
+
 def export_passes(
     blend_path: Path,
     out_dir: Path,
@@ -613,13 +634,12 @@ def export_passes(
 
         prop_bboxes: dict[str, list[int] | None] = {}
         for prop in clean_props:
-            folded_prop = prop.casefold()
             bounds = [float("inf"), float("inf"), float("-inf"), float("-inf")]
             found_pt = False
             for obj in scene.objects:
                 if obj.type != "MESH" or obj.hide_render:
                     continue
-                if folded_prop not in obj.name.casefold():
+                if not _matches_object_or_ancestor(obj, (prop,)):
                     continue
                 eval_obj = obj.evaluated_get(depsgraph)
                 eval_mesh = eval_obj.to_mesh()
@@ -701,12 +721,10 @@ def export_passes(
             for lineset in fs.linesets
         ]
         include_col = bpy.data.collections.new("RenderPassesFreestyleInclude")
-        folded_patterns = tuple(pat.casefold() for pat in exclude_patterns)
         for obj in scene.objects:
             if obj.type != "MESH" or obj.hide_render:
                 continue
-            folded_name = obj.name.casefold()
-            if any(pat in folded_name for pat in folded_patterns):
+            if _matches_object_or_ancestor(obj, exclude_patterns):
                 continue
             include_col.objects.link(obj)
         try:
@@ -750,9 +768,8 @@ def export_passes(
     if clean_props:
         prop_mask_paths = {}
         for prop in clean_props:
-            folded_prop = prop.casefold()
             for obj in mesh_owners:
-                matches_prop = not obj.hide_render and folded_prop in obj.name.casefold()
+                matches_prop = not obj.hide_render and _matches_object_or_ancestor(obj, (prop,))
                 mat = white_mat if matches_prop else black_mat
                 obj.data.materials.clear()
                 obj.data.materials.append(mat)

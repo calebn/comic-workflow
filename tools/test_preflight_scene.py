@@ -101,6 +101,7 @@ class PreflightSceneTests(unittest.TestCase):
         self.assertEqual(default_spec.max_dark_fraction, 0.80)
         self.assertEqual(default_spec.dark_luma, 28)
         self.assertEqual(default_spec.min_visible_px, 16)
+        self.assertEqual(default_spec.min_bbox_fill_ratio, 0.15)
 
         spec = preflight_scene.validate_preflight_spec(
             {
@@ -114,6 +115,7 @@ class PreflightSceneTests(unittest.TestCase):
                 "max_dark_fraction": 0.75,
                 "dark_luma": 30,
                 "min_visible_px": 24,
+                "min_bbox_fill_ratio": 0.22,
             }
         )
         self.assertEqual(len(spec.contacts), 1)
@@ -124,6 +126,7 @@ class PreflightSceneTests(unittest.TestCase):
         self.assertEqual(spec.max_dark_fraction, 0.75)
         self.assertEqual(spec.dark_luma, 30)
         self.assertEqual(spec.min_visible_px, 24)
+        self.assertEqual(spec.min_bbox_fill_ratio, 0.22)
 
         for bad in (
             "not-a-dict",
@@ -138,6 +141,9 @@ class PreflightSceneTests(unittest.TestCase):
             {"dark_luma": 256},
             {"min_visible_px": 0},
             {"min_visible_px": True},
+            {"min_bbox_fill_ratio": -0.01},
+            {"min_bbox_fill_ratio": 1.05},
+            {"min_bbox_fill_ratio": True},
         ):
             with self.assertRaises(ValueError):
                 preflight_scene.validate_preflight_spec(bad)  # type: ignore[arg-type]
@@ -246,6 +252,39 @@ class PreflightSceneTests(unittest.TestCase):
             assert occ_finding is not None
             self.assertEqual(occ_finding.code, "prop_occluded")
             self.assertEqual(occ_stats["visible_px"], 4)
+
+            # Hollow 5px crescent rim mask (visible_px >= 16, low bbox_fill_ratio < 0.15) fails prop_mask_too_sparse
+            rim_mask_path = root / "mask_prop_Rim.png"
+            rim_arr = np.zeros((128, 128), dtype=np.uint8)
+            # Thin 2px border around an 80x80 box -> ~624 px / 6400 px = ~0.0975 < 0.15
+            rim_arr[20:22, 20:100] = 255
+            rim_arr[98:100, 20:100] = 255
+            rim_arr[20:100, 20:22] = 255
+            rim_arr[20:100, 98:100] = 255
+            _write_gray_png(rim_mask_path, rim_arr)
+            rim_cel_path = root / "cel_rim.png"
+            rim_cel_arr = np.full((128, 128, 3), 180, dtype=np.uint8)
+            _write_rgb_png(rim_cel_path, rim_cel_arr)
+
+            sparse_finding, sparse_stats = preflight_scene.check_prop_guide_readability(
+                rim_cel_path, rim_mask_path, prop_name="Regnor shield"
+            )
+            assert sparse_finding is not None
+            self.assertEqual(sparse_finding.code, "prop_mask_too_sparse")
+            self.assertEqual(sparse_finding.severity, "error")
+            self.assertLess(sparse_stats["bbox_fill_ratio"], 0.15)
+            self.assertGreaterEqual(sparse_stats["visible_px"], 16)
+
+            # Solid shield mask passes bbox_fill_ratio check cleanly
+            solid_mask_path = root / "mask_prop_Solid.png"
+            solid_arr = np.zeros((128, 128), dtype=np.uint8)
+            solid_arr[20:100, 20:100] = 255
+            _write_gray_png(solid_mask_path, solid_arr)
+            solid_finding, solid_stats = preflight_scene.check_prop_guide_readability(
+                rim_cel_path, solid_mask_path, prop_name="Regnor shield"
+            )
+            self.assertIsNone(solid_finding)
+            self.assertEqual(solid_stats["bbox_fill_ratio"], 1.0)
 
     @unittest.skipUnless(_HAS_BPY, "Blender bpy required for 3D contact and BVH collision tests")
     def test_blender_preflight_contact_and_collision_pass_and_fail(self):
@@ -613,6 +652,75 @@ class PreflightSceneTests(unittest.TestCase):
             self.assertEqual(
                 kwargs["prop_masks"],
                 {"Plume": (passes_dir / "mask_prop_Plume.png").resolve()},
+            )
+
+    @unittest.skipUnless(_HAS_BPY, "Blender bpy required for parented prop ancestor matching preflight test")
+    def test_blender_preflight_matches_child_meshes_under_parent_prop(self):
+        import bpy
+
+        with TemporaryDirectory() as tmp:
+            root = Path(tmp)
+            bpy.ops.wm.read_factory_settings(use_empty=True)
+            scene = bpy.context.scene
+
+            arm_data = bpy.data.armatures.new("MPFB_Regnor_Arm")
+            arm_obj = bpy.data.objects.new("MPFB_Regnor", arm_data)
+            scene.collection.objects.link(arm_obj)
+            bpy.context.view_layer.objects.active = arm_obj
+            bpy.ops.object.mode_set(mode="EDIT")
+            hand_eb = arm_data.edit_bones.new("hand.L")
+            hand_eb.head = (0.35, 0.0, 1.0)
+            hand_eb.tail = (0.45, 0.0, 1.0)
+            bpy.ops.object.mode_set(mode="OBJECT")
+
+            bpy.ops.mesh.primitive_cube_add(size=0.30, location=(0.0, 0.0, 1.0))
+            torso = bpy.context.active_object
+            torso.name = "Regnor_Torso"
+            torso.parent = arm_obj
+
+            # Empty parent prop ("Regnor shield") with child mesh ("Blue face") touching hand.L at x=0.45
+            shield_parent = bpy.data.objects.new("Regnor shield", None)
+            scene.collection.objects.link(shield_parent)
+            shield_parent.parent = arm_obj
+
+            bpy.ops.mesh.primitive_uv_sphere_add(
+                segments=16, ring_count=12, radius=0.05, location=(0.50, 0.0, 1.0)
+            )
+            blue_face = bpy.context.active_object
+            blue_face.name = "Blue face"
+            blue_face.parent = shield_parent
+
+            blend_path = root / "shield_parented.blend"
+            bpy.ops.wm.save_as_mainfile(filepath=str(blend_path))
+
+            spec = preflight_scene.validate_preflight_spec(
+                {
+                    "contacts": [
+                        {
+                            "actor": "Regnor",
+                            "bone": "hand.L",
+                            "prop": "Regnor shield",
+                            "max_distance_m": 0.025,
+                        }
+                    ],
+                    "collisions": [
+                        {
+                            "subject_a": "Regnor shield",
+                            "subject_b": "Regnor_Torso",
+                            "max_overlaps": 0,
+                        }
+                    ],
+                }
+            )
+            report = preflight_scene.run_blender_preflight(blend_path, spec)
+            self.assertTrue(report.passed, report.to_dict())
+            self.assertEqual(
+                report.checks["contacts"]["Regnor:hand.L->Regnor shield"]["meshes"],
+                ["Blue face"],
+            )
+            self.assertEqual(
+                report.checks["collisions"]["Regnor shield<->Regnor_Torso"]["meshes_a"],
+                ["Blue face"],
             )
 
 

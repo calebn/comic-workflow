@@ -13,9 +13,17 @@ import tempfile
 from typing import Any, Literal
 
 try:
-    from .render_passes import match_actor_armature, validate_props
+    from .render_passes import (
+        _matches_object_or_ancestor,
+        match_actor_armature,
+        validate_props,
+    )
 except ImportError:
-    from render_passes import match_actor_armature, validate_props
+    from render_passes import (
+        _matches_object_or_ancestor,
+        match_actor_armature,
+        validate_props,
+    )
 
 Severity = Literal["error", "warning"]
 
@@ -56,6 +64,7 @@ class PreflightSpec:
     max_dark_fraction: float = 0.80
     dark_luma: int = 28
     min_visible_px: int = 16
+    min_bbox_fill_ratio: float = 0.15
 
 
 @dataclass(frozen=True)
@@ -201,6 +210,12 @@ def validate_preflight_spec(raw: Mapping[str, Any]) -> PreflightSpec:
         "min_visible_px",
         minimum=1,
     )
+    min_bbox_fill_ratio = _require_finite_float(
+        raw.get("min_bbox_fill_ratio", 0.15),
+        "min_bbox_fill_ratio",
+        minimum=0.0,
+        maximum=1.0,
+    )
 
     return PreflightSpec(
         contacts=tuple(contacts),
@@ -209,6 +224,7 @@ def validate_preflight_spec(raw: Mapping[str, Any]) -> PreflightSpec:
         max_dark_fraction=max_dark_fraction,
         dark_luma=dark_luma,
         min_visible_px=min_visible_px,
+        min_bbox_fill_ratio=min_bbox_fill_ratio,
     )
 
 
@@ -399,14 +415,18 @@ def check_prop_guide_readability(
     max_dark_fraction: float = 0.80,
     dark_luma: int = 28,
     min_visible_px: int = 16,
+    min_bbox_fill_ratio: float = 0.15,
 ) -> tuple[PreflightFinding | None, dict[str, Any]]:
-    """Check whether a masked prop remains readable (not crushed black) in cel_guide.png."""
+    """Check whether a masked prop remains readable (not occluded, sparse, or crushed black) in cel_guide.png."""
     clean_prop = _require_non_empty_str(prop_name, "prop_name")
     clean_max_dark = _require_finite_float(
         max_dark_fraction, "max_dark_fraction", minimum=0.0, maximum=1.0
     )
     clean_dark_luma = _require_non_bool_int(dark_luma, "dark_luma", minimum=0, maximum=255)
     clean_min_px = _require_non_bool_int(min_visible_px, "min_visible_px", minimum=1)
+    clean_min_fill = _require_finite_float(
+        min_bbox_fill_ratio, "min_bbox_fill_ratio", minimum=0.0, maximum=1.0
+    )
 
     cel_path = Path(cel_guide_path)
     mask_path = Path(prop_mask_path)
@@ -436,10 +456,12 @@ def check_prop_guide_readability(
         stats = {
             "prop": clean_prop,
             "visible_px": 0,
+            "bbox_fill_ratio": 0.0,
             "dark_px": 0,
             "dark_fraction": 1.0,
             "mean_luma": 0.0,
             "min_visible_px": clean_min_px,
+            "min_bbox_fill_ratio": clean_min_fill,
             "dark_luma": clean_dark_luma,
             "max_dark_fraction": clean_max_dark,
         }
@@ -453,6 +475,12 @@ def check_prop_guide_readability(
         )
         return finding, stats
 
+    ys, xs = np.nonzero(mask_arr)
+    y0, y1 = int(ys.min()), int(ys.max())
+    x0, x1 = int(xs.min()), int(xs.max())
+    bbox_area = (x1 - x0 + 1) * (y1 - y0 + 1)
+    bbox_fill_ratio = float(visible_px) / float(bbox_area)
+
     masked_luma = luma[mask_arr]
     dark_px = int((masked_luma <= float(clean_dark_luma)).sum())
     dark_fraction = float(dark_px) / float(visible_px)
@@ -460,10 +488,12 @@ def check_prop_guide_readability(
     stats = {
         "prop": clean_prop,
         "visible_px": visible_px,
+        "bbox_fill_ratio": round(bbox_fill_ratio, 4),
         "dark_px": dark_px,
         "dark_fraction": round(dark_fraction, 4),
         "mean_luma": round(mean_luma, 2),
         "min_visible_px": clean_min_px,
+        "min_bbox_fill_ratio": clean_min_fill,
         "dark_luma": clean_dark_luma,
         "max_dark_fraction": clean_max_dark,
     }
@@ -480,6 +510,23 @@ def check_prop_guide_readability(
                 ),
                 measured=float(visible_px),
                 limit=float(clean_min_px),
+            ),
+            stats,
+        )
+
+    if bbox_fill_ratio < clean_min_fill:
+        return (
+            PreflightFinding(
+                code="prop_mask_too_sparse",
+                severity="error",
+                subject=clean_prop,
+                detail=(
+                    f"Prop {clean_prop!r} mask fills only {bbox_fill_ratio:.1%} of its "
+                    f"{x1 - x0 + 1}x{y1 - y0 + 1} bounding box ({visible_px}/{bbox_area} px, "
+                    f"minimum {clean_min_fill:.1%})"
+                ),
+                measured=round(bbox_fill_ratio, 4),
+                limit=clean_min_fill,
             ),
             stats,
         )
@@ -576,8 +623,7 @@ def run_blender_preflight(
     ]
 
     def matching_meshes(substring: str) -> list[Any]:
-        folded = substring.casefold()
-        return [obj for obj in render_meshes if folded in obj.name.casefold()]
+        return [obj for obj in render_meshes if _matches_object_or_ancestor(obj, (substring,))]
 
     # 1. Bone-to-prop contact measurements
     measured_distances: dict[str, float | None] = {}
@@ -714,6 +760,7 @@ def run_blender_preflight(
                 max_dark_fraction=spec.max_dark_fraction,
                 dark_luma=spec.dark_luma,
                 min_visible_px=spec.min_visible_px,
+                min_bbox_fill_ratio=spec.min_bbox_fill_ratio,
             )
             if finding is not None:
                 findings.append(finding)

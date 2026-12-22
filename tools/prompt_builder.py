@@ -223,13 +223,38 @@ def compose_character_prompt(
         if clean_pass == "pass1"
         else (profile.get("trigger") or profile.get("lora_trigger"))
     )
-    raw_appearance = (
-        (profile.get("pass1_appearance") if clean_pass == "pass1" else None)
-        or profile.get("appearance")
-        or profile.get("identity")
-        or profile.get("face")
-        or profile.get("description")
-    )
+    if hood_state == "raised":
+        if clean_pass == "pass1":
+            raw_appearance = (
+                profile.get("pass1_raised_hood_appearance")
+                or profile.get("raised_hood_appearance")
+                or profile.get("pass1_appearance")
+                or profile.get("appearance")
+                or profile.get("identity")
+                or profile.get("face")
+                or profile.get("description")
+            )
+        else:
+            raw_appearance = (
+                profile.get("raised_hood_appearance")
+                or profile.get("appearance")
+                or profile.get("identity")
+                or profile.get("face")
+                or profile.get("description")
+            )
+        if "raised_hood_hair" in profile and profile["raised_hood_hair"] is not None:
+            raw_hair = profile["raised_hood_hair"]
+        else:
+            raw_hair = profile.get("hair")
+    else:
+        raw_appearance = (
+            (profile.get("pass1_appearance") if clean_pass == "pass1" else None)
+            or profile.get("appearance")
+            or profile.get("identity")
+            or profile.get("face")
+            or profile.get("description")
+        )
+        raw_hair = profile.get("hair")
     raw_wardrobe = (
         (profile.get("pass1_wardrobe") if clean_pass == "pass1" else None)
         or profile.get("wardrobe")
@@ -243,7 +268,7 @@ def compose_character_prompt(
         (raw_trigger, "profile.trigger"),
         (clean_angle, "angle_label"),
         (raw_appearance, "profile.appearance"),
-        (profile.get("hair"), "profile.hair"),
+        (raw_hair, "profile.hair"),
         (raw_wardrobe, "profile.wardrobe"),
     ):
         text = _clean_optional_text(raw_seg, seg_label)
