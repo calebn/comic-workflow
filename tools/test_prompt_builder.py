@@ -302,6 +302,168 @@ class PromptBuilderTests(unittest.TestCase):
                 buf_lowered.getvalue().strip().endswith("lowered hood folded behind the neck, bareheaded")
             )
 
+    def test_pass1_vs_pass2_prompt_split_and_validation(self):
+        garrik = {
+            "trigger": "garrik_char",
+            "pass1_appearance": "burly scarred human warrior with broad jaw",
+            "appearance": "burly scarred human warrior with exaggerated hook nose and bulbous brow",
+            "hair": "close-cropped salt-and-pepper hair",
+            "wardrobe": "dented steel breastplate over dark wool tunic",
+        }
+        p1_garrik = prompt_builder.compose_character_prompt(
+            garrik,
+            angle_label="three-quarter bust",
+            camera_azimuth_deg=38.0,
+            prompt_pass="pass1",
+        )
+        self.assertNotIn("garrik_char", p1_garrik)
+        self.assertIn("burly scarred human warrior with broad jaw", p1_garrik)
+        self.assertNotIn("exaggerated hook nose", p1_garrik)
+        self.assertNotIn("bulbous brow", p1_garrik)
+
+        p2_garrik = prompt_builder.compose_character_prompt(
+            garrik,
+            angle_label="three-quarter bust",
+            camera_azimuth_deg=38.0,
+            prompt_pass="pass2",
+        )
+        self.assertIn("garrik_char", p2_garrik)
+        self.assertIn("exaggerated hook nose and bulbous brow", p2_garrik)
+        self.assertNotIn("broad jaw", p2_garrik)
+
+        full_garrik = prompt_builder.compose_character_prompt(
+            garrik,
+            angle_label="three-quarter bust",
+            camera_azimuth_deg=38.0,
+        )
+        self.assertEqual(full_garrik, p2_garrik)
+
+        # Fallback when pass1_appearance / pass1_wardrobe are absent
+        simple = {
+            "lora_trigger": "ru_char",
+            "appearance": "lithe half-elf scout",
+            "wardrobe": "moss-green travel cloak",
+        }
+        p1_simple = prompt_builder.compose_character_prompt(
+            simple,
+            angle_label="front bust",
+            camera_azimuth_deg=0.0,
+            prompt_pass="pass1",
+        )
+        self.assertNotIn("ru_char", p1_simple)
+        self.assertIn("lithe half-elf scout", p1_simple)
+        self.assertIn("moss-green travel cloak", p1_simple)
+
+        # Krustus-style pass_scope + pass1_wardrobe separation
+        krustus = {
+            "trigger": "krustus_char",
+            "appearance": "gaunt roguish bard with sly grin",
+            "pass1_wardrobe": "wide-brimmed dark felt tricorne hat",
+            "wardrobe": "wide-brimmed dark felt tricorne hat with braided gold band",
+            "asymmetric_props": [
+                {
+                    "side": "R",
+                    "text": "crimson plume feather tucked into {side} hatband",
+                    "pass_scope": "pass2",
+                },
+                {
+                    "side": "L",
+                    "text": "silver lute strap across {side} shoulder",
+                    "pass_scope": "both",
+                },
+                {
+                    "side": "L",
+                    "text": "plain silhouette cloak fold on {side}",
+                    "pass_scope": "pass1",
+                },
+            ],
+        }
+        p1_krustus = prompt_builder.compose_character_prompt(
+            krustus,
+            angle_label="front bust",
+            camera_azimuth_deg=0.0,
+            prompt_pass="pass1",
+        )
+        self.assertNotIn("krustus_char", p1_krustus)
+        self.assertIn("wide-brimmed dark felt tricorne hat", p1_krustus)
+        self.assertNotIn("braided gold band", p1_krustus)
+        self.assertNotIn("plume feather", p1_krustus)
+        self.assertIn("silver lute strap across viewer's right shoulder", p1_krustus)
+        self.assertIn("plain silhouette cloak fold on viewer's right", p1_krustus)
+
+        p2_krustus = prompt_builder.compose_character_prompt(
+            krustus,
+            angle_label="front bust",
+            camera_azimuth_deg=0.0,
+            prompt_pass="pass2",
+        )
+        self.assertIn("krustus_char", p2_krustus)
+        self.assertIn("braided gold band", p2_krustus)
+        self.assertIn("crimson plume feather tucked into viewer's left hatband", p2_krustus)
+        self.assertIn("silver lute strap across viewer's right shoulder", p2_krustus)
+        self.assertNotIn("plain silhouette cloak fold", p2_krustus)
+
+        full_krustus = prompt_builder.compose_character_prompt(
+            krustus,
+            angle_label="front bust",
+            camera_azimuth_deg=0.0,
+            prompt_pass="full",
+        )
+        self.assertIn("crimson plume feather tucked into viewer's left hatband", full_krustus)
+        self.assertIn("plain silhouette cloak fold on viewer's right", full_krustus)
+
+        for bad_pass in ("pass3", "", None, True, 1):
+            with self.assertRaises(ValueError):
+                prompt_builder.compose_character_prompt(
+                    krustus,
+                    angle_label="front bust",
+                    camera_azimuth_deg=0.0,
+                    prompt_pass=bad_pass,  # type: ignore[arg-type]
+                )
+
+        for bad_scope in ("pass3", "all", "", None, True, 1):
+            bad_profile = {
+                "appearance": "bard",
+                "asymmetric_props": [
+                    {"side": "R", "text": "feather on {side}", "pass_scope": bad_scope}
+                ],
+            }
+            with self.assertRaises(ValueError):
+                prompt_builder.compose_character_prompt(
+                    bad_profile,
+                    angle_label="front bust",
+                    camera_azimuth_deg=0.0,
+                    prompt_pass="full",
+                )
+
+        # CLI --pass support
+        with TemporaryDirectory() as tmp:
+            p_path = Path(tmp) / "krustus.json"
+            p_path.write_text(json.dumps(krustus), encoding="utf-8")
+            for mode in ("pass1", "pass2", "full"):
+                buf = io.StringIO()
+                with redirect_stdout(buf):
+                    rc = prompt_builder.cli(
+                        [
+                            "--profile",
+                            str(p_path),
+                            "--angle",
+                            "front bust",
+                            "--azimuth",
+                            "0",
+                            "--pass",
+                            mode,
+                        ]
+                    )
+                self.assertEqual(rc, 0)
+                out = buf.getvalue().strip()
+                if mode == "pass1":
+                    self.assertNotIn("krustus_char", out)
+                    self.assertNotIn("plume feather", out)
+                else:
+                    self.assertIn("krustus_char", out)
+                    self.assertIn("crimson plume feather tucked into viewer's left hatband", out)
+
 
 if __name__ == "__main__":
     unittest.main()

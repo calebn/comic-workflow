@@ -1,0 +1,854 @@
+"""Pre-ink 3D preflight gate for prop contacts, mesh collisions, and cel-guide readability."""
+from __future__ import annotations
+
+import argparse
+from collections.abc import Mapping, Sequence
+from dataclasses import asdict, dataclass
+import json
+import math
+import os
+from pathlib import Path
+import sys
+import tempfile
+from typing import Any, Literal
+
+try:
+    from .render_passes import match_actor_armature, validate_props
+except ImportError:
+    from render_passes import match_actor_armature, validate_props
+
+Severity = Literal["error", "warning"]
+
+
+@dataclass(frozen=True)
+class PreflightFinding:
+    code: str
+    severity: Severity
+    subject: str
+    detail: str
+    measured: float | None = None
+    limit: float | None = None
+
+    def to_dict(self) -> dict[str, Any]:
+        return asdict(self)
+
+
+@dataclass(frozen=True)
+class ContactRule:
+    actor: str
+    bone: str
+    prop: str
+    max_distance_m: float = 0.025
+
+
+@dataclass(frozen=True)
+class CollisionPair:
+    subject_a: str
+    subject_b: str
+    max_overlaps: int = 0
+
+
+@dataclass(frozen=True)
+class PreflightSpec:
+    contacts: tuple[ContactRule, ...] = ()
+    collisions: tuple[CollisionPair, ...] = ()
+    prop_readability: tuple[str, ...] = ()
+    max_dark_fraction: float = 0.80
+    dark_luma: int = 28
+    min_visible_px: int = 16
+
+
+@dataclass(frozen=True)
+class PreflightReport:
+    passed: bool
+    findings: tuple[PreflightFinding, ...]
+    checks: dict[str, Any]
+
+    def to_dict(self) -> dict[str, Any]:
+        return {
+            "passed": self.passed,
+            "findings": [finding.to_dict() for finding in self.findings],
+            "checks": dict(self.checks),
+        }
+
+
+def contact_key(rule: ContactRule) -> str:
+    """Return canonical key used in contact distance maps and findings."""
+    return f"{rule.actor}:{rule.bone}->{rule.prop}"
+
+
+def collision_key(pair: CollisionPair) -> str:
+    """Return canonical key used in collision overlap maps and findings."""
+    return f"{pair.subject_a}<->{pair.subject_b}"
+
+
+def _require_non_empty_str(value: Any, label: str) -> str:
+    if not isinstance(value, str) or not value.strip():
+        raise ValueError(f"{label} must be a non-empty string")
+    return value.strip()
+
+
+def _require_finite_float(
+    value: Any,
+    label: str,
+    *,
+    minimum: float | None = None,
+    maximum: float | None = None,
+) -> float:
+    if isinstance(value, bool) or not isinstance(value, (int, float)):
+        raise ValueError(f"{label} must be a finite number")
+    num = float(value)
+    if not math.isfinite(num):
+        raise ValueError(f"{label} must be a finite number")
+    if minimum is not None and num < minimum:
+        raise ValueError(f"{label} must be >= {minimum}, got {num}")
+    if maximum is not None and num > maximum:
+        raise ValueError(f"{label} must be <= {maximum}, got {num}")
+    return num
+
+
+def _require_non_bool_int(
+    value: Any,
+    label: str,
+    *,
+    minimum: int = 0,
+    maximum: int | None = None,
+) -> int:
+    if isinstance(value, bool) or not isinstance(value, int) or value < minimum:
+        raise ValueError(f"{label} must be an integer >= {minimum}")
+    if maximum is not None and value > maximum:
+        raise ValueError(f"{label} must be an integer <= {maximum}")
+    return value
+
+
+def validate_preflight_spec(raw: Mapping[str, Any]) -> PreflightSpec:
+    """Validate and normalize a raw preflight spec mapping into a typed PreflightSpec."""
+    if not isinstance(raw, Mapping):
+        raise ValueError("preflight spec must be a mapping")
+
+    raw_contacts = raw.get("contacts")
+    contacts: list[ContactRule] = []
+    if raw_contacts is not None:
+        if isinstance(raw_contacts, (str, bytes)) or not isinstance(raw_contacts, Sequence):
+            raise ValueError("contacts must be a list of contact rule mappings")
+        for idx, item in enumerate(raw_contacts):
+            label = f"contacts[{idx}]"
+            if not isinstance(item, Mapping):
+                raise ValueError(f"{label} must be a mapping")
+            actor = _require_non_empty_str(item.get("actor"), f"{label}.actor")
+            bone = _require_non_empty_str(item.get("bone"), f"{label}.bone")
+            prop = _require_non_empty_str(item.get("prop"), f"{label}.prop")
+            raw_dist = item.get("max_distance_m", 0.025)
+            max_distance_m = _require_finite_float(
+                raw_dist, f"{label}.max_distance_m", minimum=0.0
+            )
+            contacts.append(
+                ContactRule(
+                    actor=actor,
+                    bone=bone,
+                    prop=prop,
+                    max_distance_m=max_distance_m,
+                )
+            )
+
+    raw_collisions = raw.get("collisions")
+    collisions: list[CollisionPair] = []
+    if raw_collisions is not None:
+        if isinstance(raw_collisions, (str, bytes)) or not isinstance(raw_collisions, Sequence):
+            raise ValueError("collisions must be a list of collision pair mappings")
+        for idx, item in enumerate(raw_collisions):
+            label = f"collisions[{idx}]"
+            if not isinstance(item, Mapping):
+                raise ValueError(f"{label} must be a mapping")
+            subject_a = _require_non_empty_str(item.get("subject_a"), f"{label}.subject_a")
+            subject_b = _require_non_empty_str(item.get("subject_b"), f"{label}.subject_b")
+            if subject_a.casefold() == subject_b.casefold():
+                raise ValueError(f"{label} must compare distinct subjects, got {subject_a!r}")
+            raw_max = item.get("max_overlaps", 0)
+            max_overlaps = _require_non_bool_int(raw_max, f"{label}.max_overlaps", minimum=0)
+            collisions.append(
+                CollisionPair(
+                    subject_a=subject_a,
+                    subject_b=subject_b,
+                    max_overlaps=max_overlaps,
+                )
+            )
+
+    raw_readability = raw.get("prop_readability")
+    if raw_readability is None:
+        prop_readability: tuple[str, ...] = ()
+    else:
+        if isinstance(raw_readability, (str, bytes, bytearray)) or not isinstance(
+            raw_readability, Sequence
+        ):
+            raise ValueError("prop_readability must be a sequence of prop names")
+        prop_readability = validate_props(raw_readability)
+
+    max_dark_fraction = _require_finite_float(
+        raw.get("max_dark_fraction", 0.80),
+        "max_dark_fraction",
+        minimum=0.0,
+        maximum=1.0,
+    )
+    dark_luma = _require_non_bool_int(
+        raw.get("dark_luma", 28),
+        "dark_luma",
+        minimum=0,
+        maximum=255,
+    )
+    min_visible_px = _require_non_bool_int(
+        raw.get("min_visible_px", 16),
+        "min_visible_px",
+        minimum=1,
+    )
+
+    return PreflightSpec(
+        contacts=tuple(contacts),
+        collisions=tuple(collisions),
+        prop_readability=prop_readability,
+        max_dark_fraction=max_dark_fraction,
+        dark_luma=dark_luma,
+        min_visible_px=min_visible_px,
+    )
+
+
+def evaluate_contacts(
+    measured_distances: Mapping[str, float | None],
+    rules: Sequence[ContactRule],
+) -> list[PreflightFinding]:
+    """Evaluate measured bone-to-prop distances against contact tolerances."""
+    findings: list[PreflightFinding] = []
+    for rule in rules:
+        key = contact_key(rule)
+        dist = measured_distances.get(key)
+        if dist is None:
+            findings.append(
+                PreflightFinding(
+                    code="contact_missing",
+                    severity="error",
+                    subject=key,
+                    detail=f"Missing actor/bone/prop geometry for contact rule {key}",
+                    measured=None,
+                    limit=rule.max_distance_m,
+                )
+            )
+            continue
+        if isinstance(dist, bool) or not isinstance(dist, (int, float)) or not math.isfinite(float(dist)):
+            raise ValueError(f"measured distance for {key!r} must be a finite number or None")
+        measured = float(dist)
+        if measured > rule.max_distance_m:
+            findings.append(
+                PreflightFinding(
+                    code="contact_gap",
+                    severity="error",
+                    subject=key,
+                    detail=(
+                        f"{rule.prop} is {measured:.4f}m from {rule.actor}:{rule.bone} "
+                        f"(limit {rule.max_distance_m:.4f}m)"
+                    ),
+                    measured=round(measured, 6),
+                    limit=rule.max_distance_m,
+                )
+            )
+    return findings
+
+
+def evaluate_collisions(
+    overlap_counts: Mapping[str, int | None],
+    pairs: Sequence[CollisionPair],
+) -> list[PreflightFinding]:
+    """Evaluate measured BVH polygon overlap counts against collision pair limits."""
+    findings: list[PreflightFinding] = []
+    for pair in pairs:
+        key = collision_key(pair)
+        if key not in overlap_counts:
+            findings.append(
+                PreflightFinding(
+                    code="collision_unmeasured",
+                    severity="error",
+                    subject=key,
+                    detail=f"Missing overlap measurement for collision pair {key}",
+                    measured=None,
+                    limit=float(pair.max_overlaps),
+                )
+            )
+            continue
+        raw_count = overlap_counts[key]
+        if raw_count is None:
+            findings.append(
+                PreflightFinding(
+                    code="collision_missing",
+                    severity="error",
+                    subject=key,
+                    detail=f"Missing renderable mesh geometry for collision pair {key}",
+                    measured=None,
+                    limit=float(pair.max_overlaps),
+                )
+            )
+            continue
+        count = _require_non_bool_int(raw_count, f"overlap_counts[{key!r}]", minimum=0)
+        if count > pair.max_overlaps:
+            findings.append(
+                PreflightFinding(
+                    code="mesh_collision",
+                    severity="error",
+                    subject=key,
+                    detail=(
+                        f"{pair.subject_a} and {pair.subject_b} intersect with {count} "
+                        f"overlapping polygon pairs (limit {pair.max_overlaps})"
+                    ),
+                    measured=float(count),
+                    limit=float(pair.max_overlaps),
+                )
+            )
+    return findings
+
+
+def _lazy_import_pil_image() -> Any:
+    try:
+        from PIL import Image
+    except ModuleNotFoundError as exc:
+        raise ValueError("Pillow (PIL) is required for prop guide readability checks") from exc
+    return Image
+
+
+def _lazy_import_numpy() -> Any:
+    try:
+        import numpy as np
+    except ModuleNotFoundError as exc:
+        raise ValueError("NumPy is required for prop guide readability checks") from exc
+    return np
+
+
+def _load_image_pil(
+    Image: Any,
+    np: Any,
+    cel_path: Path,
+    mask_path: Path,
+    prop_name: str,
+) -> tuple[Any, Any]:
+    with Image.open(cel_path) as raw_cel, Image.open(mask_path) as raw_mask:
+        cel_img = raw_cel.convert("RGB")
+        mask_img = raw_mask.convert("L")
+        if cel_img.size != mask_img.size:
+            raise ValueError(
+                f"cel_guide {cel_img.size} and prop mask {mask_img.size} dimensions differ for {prop_name!r}"
+            )
+        cel_arr = np.asarray(cel_img, dtype=np.float32)
+        mask_arr = np.asarray(mask_img, dtype=np.uint8) > 128
+        return cel_arr, mask_arr
+
+
+def _load_png_bpy(bpy: Any, np: Any, path: Path) -> tuple[tuple[int, int], Any]:
+    try:
+        img = bpy.data.images.load(str(path), check_existing=False)
+    except RuntimeError as exc:
+        raise ValueError(f"Failed to load PNG image via Blender: {path}: {exc}") from exc
+    try:
+        width = int(img.size[0])
+        height = int(img.size[1])
+        channels = int(img.channels)
+        if width <= 0 or height <= 0 or channels <= 0:
+            raise ValueError(f"Failed to decode PNG image via Blender: {path}")
+        raw_pixels = np.asarray(img.pixels[:], dtype=np.float32)
+        expected_len = width * height * channels
+        if raw_pixels.size != expected_len:
+            raise ValueError(
+                f"Unexpected pixel buffer length for {path}: {raw_pixels.size} != {expected_len}"
+            )
+        arr = raw_pixels.reshape((height, width, channels))
+        # Blender Image.pixels is bottom-up; flip vertically to top-down to match PIL.
+        arr = np.flipud(arr)
+        if channels >= 3:
+            rgb = arr[:, :, :3]
+        else:
+            rgb = np.repeat(arr[:, :, :1], 3, axis=2)
+        rgb_u8_float = np.rint(np.clip(rgb, 0.0, 1.0) * 255.0).astype(np.float32)
+        return (width, height), rgb_u8_float
+    finally:
+        bpy.data.images.remove(img)
+
+
+def _load_image_bpy(
+    bpy: Any,
+    np: Any,
+    cel_path: Path,
+    mask_path: Path,
+    prop_name: str,
+) -> tuple[Any, Any]:
+    cel_size, cel_arr = _load_png_bpy(bpy, np, cel_path)
+    mask_size, mask_rgb = _load_png_bpy(bpy, np, mask_path)
+    if cel_size != mask_size:
+        raise ValueError(
+            f"cel_guide {cel_size} and prop mask {mask_size} dimensions differ for {prop_name!r}"
+        )
+    mask_luma = (
+        0.299 * mask_rgb[:, :, 0]
+        + 0.587 * mask_rgb[:, :, 1]
+        + 0.114 * mask_rgb[:, :, 2]
+    )
+    mask_arr = np.rint(mask_luma).astype(np.uint8) > 128
+    return cel_arr, mask_arr
+
+
+def check_prop_guide_readability(
+    cel_guide_path: Path,
+    prop_mask_path: Path,
+    *,
+    prop_name: str,
+    max_dark_fraction: float = 0.80,
+    dark_luma: int = 28,
+    min_visible_px: int = 16,
+) -> tuple[PreflightFinding | None, dict[str, Any]]:
+    """Check whether a masked prop remains readable (not crushed black) in cel_guide.png."""
+    clean_prop = _require_non_empty_str(prop_name, "prop_name")
+    clean_max_dark = _require_finite_float(
+        max_dark_fraction, "max_dark_fraction", minimum=0.0, maximum=1.0
+    )
+    clean_dark_luma = _require_non_bool_int(dark_luma, "dark_luma", minimum=0, maximum=255)
+    clean_min_px = _require_non_bool_int(min_visible_px, "min_visible_px", minimum=1)
+
+    cel_path = Path(cel_guide_path)
+    mask_path = Path(prop_mask_path)
+    if not cel_path.is_file() or cel_path.stat().st_size == 0:
+        raise ValueError(f"Missing or empty cel guide image: {cel_path}")
+    if not mask_path.is_file() or mask_path.stat().st_size == 0:
+        raise ValueError(f"Missing or empty prop mask image: {mask_path}")
+
+    np = _lazy_import_numpy()
+    try:
+        Image = _lazy_import_pil_image()
+    except ValueError:
+        try:
+            import bpy
+        except ModuleNotFoundError as exc:
+            raise ValueError(
+                "Pillow (PIL) or Blender (bpy) is required for prop guide readability checks"
+            ) from exc
+        cel_arr, mask_arr = _load_image_bpy(bpy, np, cel_path, mask_path, clean_prop)
+    else:
+        cel_arr, mask_arr = _load_image_pil(Image, np, cel_path, mask_path, clean_prop)
+
+    visible_px = int(mask_arr.sum())
+    luma = 0.299 * cel_arr[:, :, 0] + 0.587 * cel_arr[:, :, 1] + 0.114 * cel_arr[:, :, 2]
+
+    if visible_px == 0:
+        stats = {
+            "prop": clean_prop,
+            "visible_px": 0,
+            "dark_px": 0,
+            "dark_fraction": 1.0,
+            "mean_luma": 0.0,
+            "min_visible_px": clean_min_px,
+            "dark_luma": clean_dark_luma,
+            "max_dark_fraction": clean_max_dark,
+        }
+        finding = PreflightFinding(
+            code="prop_occluded",
+            severity="error",
+            subject=clean_prop,
+            detail=f"Prop {clean_prop!r} has 0 visible pixels in mask (minimum {clean_min_px})",
+            measured=0.0,
+            limit=float(clean_min_px),
+        )
+        return finding, stats
+
+    masked_luma = luma[mask_arr]
+    dark_px = int((masked_luma <= float(clean_dark_luma)).sum())
+    dark_fraction = float(dark_px) / float(visible_px)
+    mean_luma = float(masked_luma.mean())
+    stats = {
+        "prop": clean_prop,
+        "visible_px": visible_px,
+        "dark_px": dark_px,
+        "dark_fraction": round(dark_fraction, 4),
+        "mean_luma": round(mean_luma, 2),
+        "min_visible_px": clean_min_px,
+        "dark_luma": clean_dark_luma,
+        "max_dark_fraction": clean_max_dark,
+    }
+
+    if visible_px < clean_min_px:
+        return (
+            PreflightFinding(
+                code="prop_occluded",
+                severity="error",
+                subject=clean_prop,
+                detail=(
+                    f"Prop {clean_prop!r} has only {visible_px} visible mask pixels "
+                    f"(minimum {clean_min_px})"
+                ),
+                measured=float(visible_px),
+                limit=float(clean_min_px),
+            ),
+            stats,
+        )
+
+    if dark_fraction > clean_max_dark:
+        return (
+            PreflightFinding(
+                code="prop_too_dark",
+                severity="error",
+                subject=clean_prop,
+                detail=(
+                    f"Prop {clean_prop!r} is {dark_fraction:.1%} crushed dark "
+                    f"(luma <= {clean_dark_luma}) in cel_guide (limit {clean_max_dark:.1%})"
+                ),
+                measured=round(dark_fraction, 4),
+                limit=clean_max_dark,
+            ),
+            stats,
+        )
+
+    return None, stats
+
+
+def build_preflight_report(
+    findings: Sequence[PreflightFinding],
+    checks: Mapping[str, Any],
+) -> PreflightReport:
+    """Build a PreflightReport whose passed flag is True iff no error findings exist."""
+    finding_tuple = tuple(findings)
+    passed = not any(finding.severity == "error" for finding in finding_tuple)
+    return PreflightReport(
+        passed=passed,
+        findings=finding_tuple,
+        checks=dict(checks),
+    )
+
+
+def _find_actor_armature(scene: Any, actor: str) -> Any | None:
+    candidate: Any | None = None
+    for obj in scene.objects:
+        if obj.type != "ARMATURE":
+            continue
+        if match_actor_armature(obj.name, (actor,)) == actor:
+            if obj.name == actor:
+                return obj
+            candidate = obj
+    return candidate
+
+
+def _find_pose_bone(armature: Any, bone_name: str) -> Any | None:
+    pb = armature.pose.bones.get(bone_name)
+    if pb is not None:
+        return pb
+    folded = bone_name.casefold()
+    for candidate in armature.pose.bones:
+        if candidate.name.casefold() == folded:
+            return candidate
+    return None
+
+
+def _point_to_segment_distance(point: Any, seg_a: Any, seg_b: Any) -> float:
+    ab = seg_b - seg_a
+    ab_len_sq = float(ab.length_squared)
+    if ab_len_sq <= 1e-12:
+        return float((point - seg_a).length)
+    t = max(0.0, min(1.0, float((point - seg_a).dot(ab)) / ab_len_sq))
+    closest = seg_a + (t * ab)
+    return float((point - closest).length)
+
+
+def run_blender_preflight(
+    blend_path: Path,
+    spec: PreflightSpec,
+    *,
+    cel_guide_path: Path | None = None,
+    prop_masks: Mapping[str, Path] | None = None,
+) -> PreflightReport:
+    """Open a .blend scene in Blender and run 3D contact, collision, and readability checks."""
+    import bpy
+    import bmesh
+    from mathutils.bvhtree import BVHTree
+
+    resolved_blend = Path(blend_path).expanduser().resolve()
+    if not resolved_blend.is_file() or resolved_blend.stat().st_size == 0:
+        raise ValueError(f"Missing or empty blend file: {resolved_blend}")
+
+    bpy.ops.wm.open_mainfile(filepath=str(resolved_blend), load_ui=False, use_scripts=False)
+    bpy.context.view_layer.update()
+    depsgraph = bpy.context.evaluated_depsgraph_get()
+    scene = bpy.context.scene
+
+    render_meshes = [
+        obj for obj in scene.objects if obj.type == "MESH" and not obj.hide_render
+    ]
+
+    def matching_meshes(substring: str) -> list[Any]:
+        folded = substring.casefold()
+        return [obj for obj in render_meshes if folded in obj.name.casefold()]
+
+    # 1. Bone-to-prop contact measurements
+    measured_distances: dict[str, float | None] = {}
+    contact_checks: dict[str, Any] = {}
+    for rule in spec.contacts:
+        key = contact_key(rule)
+        armature = _find_actor_armature(scene, rule.actor)
+        if armature is None:
+            measured_distances[key] = None
+            contact_checks[key] = {
+                "distance_m": None,
+                "limit_m": rule.max_distance_m,
+                "status": "missing_armature",
+            }
+            continue
+        pb = _find_pose_bone(armature, rule.bone)
+        if pb is None:
+            measured_distances[key] = None
+            contact_checks[key] = {
+                "distance_m": None,
+                "limit_m": rule.max_distance_m,
+                "status": "missing_bone",
+            }
+            continue
+        prop_objs = matching_meshes(rule.prop)
+        if not prop_objs:
+            measured_distances[key] = None
+            contact_checks[key] = {
+                "distance_m": None,
+                "limit_m": rule.max_distance_m,
+                "status": "missing_prop",
+            }
+            continue
+
+        bone_head_w = armature.matrix_world @ pb.head
+        bone_tail_w = armature.matrix_world @ pb.tail
+        min_dist: float | None = None
+        for obj in prop_objs:
+            eval_obj = obj.evaluated_get(depsgraph)
+            eval_mesh = eval_obj.to_mesh()
+            try:
+                obj_mw = eval_obj.matrix_world
+                for vert in eval_mesh.vertices:
+                    wpt = obj_mw @ vert.co
+                    dist = _point_to_segment_distance(wpt, bone_head_w, bone_tail_w)
+                    if min_dist is None or dist < min_dist:
+                        min_dist = dist
+            finally:
+                eval_obj.to_mesh_clear()
+
+        measured_distances[key] = min_dist
+        contact_checks[key] = {
+            "distance_m": round(min_dist, 6) if min_dist is not None else None,
+            "limit_m": rule.max_distance_m,
+            "meshes": [obj.name for obj in prop_objs],
+        }
+
+    # 2. World-space BVH polygon overlap measurements
+    bvh_cache: dict[str, Any] = {}
+
+    def world_bvh_for(obj: Any) -> Any:
+        cached = bvh_cache.get(obj.name)
+        if cached is not None:
+            return cached
+        eval_obj = obj.evaluated_get(depsgraph)
+        bm = bmesh.new()
+        try:
+            bm.from_object(eval_obj, depsgraph)
+            bm.transform(eval_obj.matrix_world)
+            tree = BVHTree.FromBMesh(bm)
+        finally:
+            bm.free()
+        bvh_cache[obj.name] = tree
+        return tree
+
+    overlap_counts: dict[str, int | None] = {}
+    collision_checks: dict[str, Any] = {}
+    for pair in spec.collisions:
+        key = collision_key(pair)
+        meshes_a = matching_meshes(pair.subject_a)
+        meshes_b = matching_meshes(pair.subject_b)
+        if not meshes_a or not meshes_b:
+            overlap_counts[key] = None
+            collision_checks[key] = {
+                "overlaps": None,
+                "max_overlaps": pair.max_overlaps,
+                "meshes_a": [obj.name for obj in meshes_a],
+                "meshes_b": [obj.name for obj in meshes_b],
+                "status": "missing_subject",
+            }
+            continue
+        overlaps = 0
+        for obj_a in meshes_a:
+            tree_a = world_bvh_for(obj_a)
+            for obj_b in meshes_b:
+                if obj_a == obj_b:
+                    continue
+                tree_b = world_bvh_for(obj_b)
+                overlaps += len(tree_a.overlap(tree_b))
+        overlap_counts[key] = overlaps
+        collision_checks[key] = {
+            "overlaps": overlaps,
+            "max_overlaps": pair.max_overlaps,
+            "meshes_a": [obj.name for obj in meshes_a],
+            "meshes_b": [obj.name for obj in meshes_b],
+        }
+
+    findings: list[PreflightFinding] = []
+    findings.extend(evaluate_contacts(measured_distances, spec.contacts))
+    findings.extend(evaluate_collisions(overlap_counts, spec.collisions))
+
+    # 3. Optional cel_guide prop readability check
+    readability_checks: dict[str, Any] = {}
+    if cel_guide_path is not None and spec.prop_readability:
+        mask_map = prop_masks or {}
+        folded_masks = {k.casefold(): v for k, v in mask_map.items()}
+        for prop_name in spec.prop_readability:
+            mask_path = mask_map.get(prop_name) or folded_masks.get(prop_name.casefold())
+            if mask_path is None:
+                findings.append(
+                    PreflightFinding(
+                        code="prop_mask_missing",
+                        severity="error",
+                        subject=prop_name,
+                        detail=f"No prop mask path provided for readability check of {prop_name!r}",
+                    )
+                )
+                readability_checks[prop_name] = {"missing_mask": True}
+                continue
+            finding, stats = check_prop_guide_readability(
+                cel_guide_path,
+                Path(mask_path),
+                prop_name=prop_name,
+                max_dark_fraction=spec.max_dark_fraction,
+                dark_luma=spec.dark_luma,
+                min_visible_px=spec.min_visible_px,
+            )
+            if finding is not None:
+                findings.append(finding)
+            readability_checks[prop_name] = stats
+    elif spec.prop_readability:
+        readability_checks = {"skipped": True, "reason": "no cel_guide_path"}
+
+    checks = {
+        "blend": str(resolved_blend),
+        "contacts": contact_checks,
+        "collisions": collision_checks,
+        "prop_readability": readability_checks,
+    }
+    return build_preflight_report(findings, checks)
+
+
+def _require_safe_manifest_key(raw: Any, manifest_path: Path) -> str:
+    if not isinstance(raw, str) or not raw.strip():
+        raise ValueError(f"{manifest_path}: prop_masks keys must be non-empty strings")
+    cleaned = raw.strip()
+    if (
+        "/" in cleaned
+        or "\\" in cleaned
+        or "\x00" in cleaned
+        or cleaned in {".", ".."}
+        or ".." in cleaned
+        or cleaned.startswith(".")
+    ):
+        raise ValueError(
+            f"{manifest_path}: prop_masks key must be a safe single path segment: {raw!r}"
+        )
+    return cleaned
+
+
+def _load_prop_masks_from_manifest(manifest_path: Path) -> dict[str, Path]:
+    try:
+        data = json.loads(manifest_path.read_text(encoding="utf-8"))
+    except (OSError, ValueError) as exc:
+        raise ValueError(f"{manifest_path}: {exc}") from exc
+    if not isinstance(data, Mapping):
+        raise ValueError(f"{manifest_path}: passes manifest must be a JSON object")
+    raw_masks = data.get("prop_masks")
+    if raw_masks is None:
+        return {}
+    if not isinstance(raw_masks, Mapping):
+        raise ValueError(f"{manifest_path}: prop_masks must be an object")
+    base_dir = manifest_path.resolve().parent
+    resolved: dict[str, Path] = {}
+    seen_keys: set[str] = set()
+    for prop, raw_path in raw_masks.items():
+        clean_prop = _require_safe_manifest_key(prop, manifest_path)
+        folded = clean_prop.casefold()
+        if folded in seen_keys:
+            raise ValueError(f"{manifest_path}: duplicate key in prop_masks: {clean_prop!r}")
+        seen_keys.add(folded)
+        if not isinstance(raw_path, str) or not raw_path.strip():
+            raise ValueError(f"{manifest_path}: prop_masks[{clean_prop!r}] must be a non-empty path")
+        path = Path(raw_path.strip()).expanduser()
+        if not path.is_absolute():
+            path = base_dir / path
+        resolved_path = path.resolve()
+        try:
+            resolved_path.relative_to(base_dir)
+        except ValueError as exc:
+            raise ValueError(
+                f"{manifest_path}: prop_masks[{clean_prop!r}] escapes {base_dir}: {resolved_path}"
+            ) from exc
+        resolved[clean_prop] = resolved_path
+    return resolved
+
+
+def _atomic_write_text(target: Path, text: str) -> Path:
+    target.parent.mkdir(parents=True, exist_ok=True)
+    tmp_path: Path | None = None
+    try:
+        with tempfile.NamedTemporaryFile(
+            mode="w",
+            encoding="utf-8",
+            dir=target.parent,
+            prefix=f".{target.name}.",
+            suffix=".tmp",
+            delete=False,
+        ) as handle:
+            tmp_path = Path(handle.name)
+            handle.write(text)
+            handle.flush()
+            os.fsync(handle.fileno())
+        os.replace(tmp_path, target)
+    except Exception:
+        if tmp_path is not None:
+            tmp_path.unlink(missing_ok=True)
+        raise
+    return target
+
+
+def cli(argv: list[str] | None = None) -> int:
+    parser = argparse.ArgumentParser(description=__doc__)
+    parser.add_argument("--blend", required=True, type=Path, help="Input Blender .blend shot")
+    parser.add_argument("--spec", required=True, type=Path, help="PreflightSpec JSON file")
+    parser.add_argument("--cel-guide", type=Path, default=None, help="Optional cel_guide.png")
+    parser.add_argument(
+        "--passes-manifest",
+        type=Path,
+        default=None,
+        help="Optional passes.json manifest to resolve prop_masks automatically",
+    )
+    parser.add_argument("--out", type=Path, default=None, help="Optional output JSON receipt path")
+    args = parser.parse_args(argv)
+
+    try:
+        raw_spec = json.loads(args.spec.read_text(encoding="utf-8"))
+    except (OSError, ValueError) as exc:
+        raise ValueError(f"{args.spec}: {exc}") from exc
+
+    spec = validate_preflight_spec(raw_spec)
+    prop_masks = (
+        _load_prop_masks_from_manifest(args.passes_manifest)
+        if args.passes_manifest is not None
+        else None
+    )
+    report = run_blender_preflight(
+        args.blend,
+        spec,
+        cel_guide_path=args.cel_guide,
+        prop_masks=prop_masks,
+    )
+    payload = json.dumps(report.to_dict(), indent=2)
+    if args.out is not None:
+        _atomic_write_text(args.out, payload + "\n")
+    print(payload)
+    return 0 if report.passed else 2
+
+
+if __name__ == "__main__":
+    try:
+        sys.exit(cli())
+    except (ValueError, OSError) as exc:
+        sys.exit(f"preflight_scene: {exc}")

@@ -1,0 +1,658 @@
+from __future__ import annotations
+
+from contextlib import redirect_stdout
+import importlib.util
+import io
+import json
+from pathlib import Path
+import struct
+import sys
+from tempfile import TemporaryDirectory
+import unittest
+from unittest.mock import patch
+import zlib
+
+import compile_panel_spec
+import ink_panel
+import prompt_builder
+
+
+def _make_png(width: int, height: int, rgb: tuple[int, int, int] = (0x22, 0x33, 0x44)) -> bytes:
+    def chunk(tag: bytes, data: bytes) -> bytes:
+        crc = zlib.crc32(tag + data) & 0xFFFFFFFF
+        return struct.pack(">I", len(data)) + tag + data + struct.pack(">I", crc)
+
+    pixel = bytes(rgb)
+    raw_rows = b"".join(b"\x00" + pixel * width for _ in range(height))
+    ihdr = struct.pack(">IIBBBBB", width, height, 8, 2, 0, 0, 0)
+    return (
+        b"\x89PNG\r\n\x1a\n"
+        + chunk(b"IHDR", ihdr)
+        + chunk(b"IDAT", zlib.compress(raw_rows))
+        + chunk(b"IEND", b"")
+    )
+
+
+def _write_passes_fixture(
+    passes_dir: Path,
+    *,
+    actors: dict[str, dict[str, object]],
+    prop_masks: dict[str, str] | None = None,
+    prop_bboxes: dict[str, list[int] | None] | None = None,
+) -> Path:
+    passes_dir.mkdir(parents=True, exist_ok=True)
+    png = _make_png(256, 192)
+    (passes_dir / "lit.png").write_bytes(png)
+    (passes_dir / "lineart.png").write_bytes(png)
+    masks: dict[str, str] = {}
+    for actor in actors:
+        fname = f"mask_{actor}.png"
+        (passes_dir / fname).write_bytes(png)
+        masks[actor] = fname
+
+    manifest: dict[str, object] = {
+        "width": 256,
+        "height": 192,
+        "lit": "lit.png",
+        "lineart": "lineart.png",
+        "masks": masks,
+        "actors": actors,
+    }
+    if prop_masks is not None:
+        for prop_fname in prop_masks.values():
+            (passes_dir / prop_fname).write_bytes(png)
+        manifest["prop_masks"] = prop_masks
+    if prop_bboxes is not None:
+        manifest["prop_bboxes"] = prop_bboxes
+
+    manifest_path = passes_dir / "passes.json"
+    manifest_path.write_text(json.dumps(manifest, indent=2), encoding="utf-8")
+    return manifest_path
+
+
+class CompilePanelSpecTests(unittest.TestCase):
+    def test_importable_without_bpy_mflux_pil_or_numpy(self):
+        spec = importlib.util.spec_from_file_location(
+            "_compile_panel_spec_isolated", compile_panel_spec.__file__
+        )
+        assert spec is not None and spec.loader is not None
+        isolated = importlib.util.module_from_spec(spec)
+        with patch.dict(
+            sys.modules,
+            {
+                spec.name: isolated,
+                "bpy": None,
+                "bmesh": None,
+                "mathutils": None,
+                "mflux": None,
+                "PIL": None,
+                "PIL.Image": None,
+                "numpy": None,
+            },
+        ):
+            spec.loader.exec_module(isolated)
+        self.assertEqual(
+            isolated.POP_B_CEL_GUIDE,
+            {
+                "median_size": 3,
+                "saturation": 1.35,
+                "contrast": 1.30,
+                "posterize_bits": 5,
+                "line_thickness_filter": 3,
+            },
+        )
+
+    def test_compile_two_hero_scene_pass1_pass2_split_and_invariants(self):
+        with TemporaryDirectory() as tmp:
+            root = Path(tmp)
+            passes_path = _write_passes_fixture(
+                root / "passes",
+                actors={
+                    "Garrik": {"camera_azimuth_deg": 38.0, "head_bbox": [24, 18, 78, 76]},
+                    "Krustus": {"camera_azimuth_deg": -38.0, "head_bbox": [168, 22, 226, 80]},
+                },
+            )
+            style_lora = root / "tmr_e5_style.safetensors"
+            garrik_lora = root / "garrik.safetensors"
+            krustus_lora = root / "krustus.safetensors"
+            for p in (style_lora, garrik_lora, krustus_lora):
+                p.write_bytes(b"weights")
+
+            profiles = {
+                "Garrik": {
+                    "trigger": "garrik_char",
+                    "lora_path": str(garrik_lora),
+                    "lora_scale": 0.92,
+                    "pass1_appearance": "stocky bearded human artificer with broad brow",
+                    "appearance": "stocky bearded dwarf artificer with broad brow and ten-tooth iron cog",
+                    "hair": "thick wavy dark hair",
+                    "wardrobe": "grease-stained leather apron over russet tunic",
+                },
+                "Krustus": {
+                    "trigger": "krustus_char",
+                    "lora_path": str(krustus_lora),
+                    "lora_scale": 0.88,
+                    "appearance": "gaunt roguish bard with warm kind smiling eyes",
+                    "pass1_wardrobe": "weathered stitched leather coat and wide-brimmed felt tricorne hat",
+                    "wardrobe": "weathered stitched leather coat and wide-brimmed felt tricorne hat with braided band",
+                    "asymmetric_props": [
+                        {
+                            "side": "R",
+                            "text": "crimson plume feather and bone charm tucked into {side} hatband",
+                            "pass_scope": "pass2",
+                        }
+                    ],
+                },
+            }
+
+            shot_spec = {
+                "panel_id": "S02-004",
+                "scene_setting": "inside a timber-framed tavern booth",
+                "scene_lighting": "warm amber lantern glow and cool slate-indigo shadows",
+                "style_lora": {"path": str(style_lora), "scale": 1.0},
+                "scene_has_candle": False,
+                "actors": [
+                    {
+                        "name": "Garrik",
+                        "position_phrase": "On viewer's left",
+                        "angle_label": "three-quarter bust",
+                        "expression": "skeptical squint",
+                        "action": "tapping brass calipers",
+                    },
+                    {
+                        "name": "Krustus",
+                        "position_phrase": "On viewer's right",
+                        "angle_label": "three-quarter bust",
+                        "expression": "warm conspiratorial smile",
+                        "image_strength": 0.36,
+                    },
+                ],
+            }
+
+            identity_catalog = {
+                "Garrik": {
+                    "references": ["Art/Characters/Garrik.png"],
+                    "traits": {
+                        "ears": {"value": "small rounded ears", "guide": "No pointed elf ears"},
+                        "cog": {"value": "10-tooth iron cog", "guide": "Verify cog teeth", "critical": True},
+                    },
+                },
+                "Krustus": {
+                    "references": ["Art/Characters/Krustus.png"],
+                    "traits": {
+                        "eyes": {"value": "warm kind smiling eyes", "guide": "Soft crinkles, friendly gaze"},
+                    },
+                },
+            }
+
+            ink_spec, invariants = compile_panel_spec.compile_panel(
+                shot_spec,
+                profiles,
+                passes_path,
+                identity_catalog=identity_catalog,
+            )
+
+            # Deterministic repeat call produces identical output
+            ink_spec_2, invariants_2 = compile_panel_spec.compile_panel(
+                shot_spec,
+                profiles,
+                passes_path,
+                identity_catalog=identity_catalog,
+            )
+            self.assertEqual(ink_spec, ink_spec_2)
+            self.assertEqual(invariants, invariants_2)
+
+            # Accepted by ink_panel.validate_panel_spec
+            validated = ink_panel.validate_panel_spec(ink_spec, base_dir=passes_path.parent)
+            self.assertEqual(len(validated.actors), 2)
+            self.assertEqual(ink_spec["cel_guide"], compile_panel_spec.POP_B_CEL_GUIDE)
+
+            # Pass 1 omits Garrik's 'dwarf', omits triggers, and omits Krustus's hat feather
+            p1_prompt = ink_spec["pass1"]["prompt"]
+            self.assertIn(prompt_builder.DEFAULT_E5_STYLE_PREFIX, p1_prompt)
+            self.assertIn("inside a timber-framed tavern booth", p1_prompt)
+            self.assertIn("On viewer's left", p1_prompt)
+            self.assertIn("On viewer's right", p1_prompt)
+            self.assertIn("stocky bearded human artificer", p1_prompt)
+            self.assertNotIn("dwarf", p1_prompt)
+            self.assertNotIn("garrik_char", p1_prompt)
+            self.assertNotIn("krustus_char", p1_prompt)
+            self.assertNotIn("plume feather", p1_prompt)
+            self.assertNotIn("braided band", p1_prompt)
+
+            # Pass 2 includes triggers, full appearance ('dwarf'), and viewer's left feather
+            garrik_p2, krustus_p2 = ink_spec["actors"]
+            self.assertIn("garrik_char", garrik_p2["prompt"])
+            self.assertIn("dwarf", garrik_p2["prompt"])
+            self.assertEqual(garrik_p2["character_lora"]["path"], str(garrik_lora.resolve()))
+            self.assertEqual(garrik_p2["character_lora"]["scale"], 0.92)
+            self.assertTrue(garrik_p2["use_3d_head_bbox"])
+            self.assertEqual(garrik_p2["style_scale"], 0.50)
+            self.assertEqual(garrik_p2["image_strength"], 0.40)
+            self.assertEqual(garrik_p2["steps"], 10)
+            self.assertEqual(garrik_p2["size"], 512)
+            self.assertEqual(garrik_p2["pad_px"], 28)
+            self.assertEqual(garrik_p2["guide_blend"], 0.18)
+            self.assertEqual(garrik_p2["dilate_px"], 17)
+            self.assertEqual(garrik_p2["feather_px"], 8.0)
+
+            self.assertIn("krustus_char", krustus_p2["prompt"])
+            self.assertIn("crimson plume feather and bone charm tucked into viewer's left hatband", krustus_p2["prompt"])
+            self.assertEqual(krustus_p2["image_strength"], 0.36)  # per-actor override preserved
+            self.assertTrue(krustus_p2["use_3d_head_bbox"])
+
+            # Invariants verification
+            self.assertEqual(invariants["schema_version"], 1)
+            self.assertEqual(invariants["panel_id"], "S02-004")
+            checks_by_id = {c["id"]: c for c in invariants["checks"]}
+            self.assertEqual(checks_by_id["prop_side:Krustus:0"]["category"], "prop_side")
+            self.assertEqual(checks_by_id["prop_side:Krustus:0"]["actor"], "Krustus")
+            self.assertEqual(checks_by_id["prop_side:Krustus:0"]["expected"], "viewer's left")
+            self.assertTrue(checks_by_id["prop_side:Krustus:0"]["critical"])
+            self.assertTrue(checks_by_id["no_stray_candles"]["critical"])
+            self.assertTrue(checks_by_id["no_extra_limbs"]["critical"])
+            self.assertFalse(checks_by_id["identity_trait:Garrik:ears"]["critical"])
+            self.assertTrue(checks_by_id["identity_trait:Garrik:cog"]["critical"])
+            self.assertEqual(checks_by_id["identity_trait:Krustus:eyes"]["expected"], "warm kind smiling eyes")
+
+    def test_continuity_override_flips_hood_state_and_rig_states(self):
+        with TemporaryDirectory() as tmp:
+            root = Path(tmp)
+            passes_path = _write_passes_fixture(
+                root / "passes",
+                actors={"Aethelgard": {"camera_azimuth_deg": 38.0, "head_bbox": [80, 20, 140, 80]}},
+            )
+            profiles = {
+                "Aethelgard": {
+                    "trigger": "aethelgard_char",
+                    "default_hood_state": "lowered",
+                    "appearance": "tall half-elf ranger with pointed ears",
+                    "wardrobe": "woodland moss-green cloak",
+                    "asymmetric_props": [{"side": "L", "text": "recurve bow slung on {side}"}],
+                }
+            }
+            shot_spec = {
+                "panel_id": "S03-002",
+                "scene_setting": "misty pine trail",
+                "actors": [{"name": "Aethelgard", "angle_label": "three-quarter bust"}],
+            }
+
+            # 1. Default from profile -> lowered
+            spec_low, inv_low = compile_panel_spec.compile_panel(shot_spec, profiles, passes_path)
+            self.assertEqual(
+                inv_low["rig_states"]["Aethelgard"],
+                {"hood_up": False, "hood_state": "lowered"},
+            )
+            low_checks = {c["id"]: c for c in inv_low["checks"]}
+            self.assertEqual(low_checks["hood_state:Aethelgard"]["expected"], "lowered")
+            self.assertTrue(low_checks["hood_state:Aethelgard"]["critical"])
+            self.assertIn("lowered hood folded behind the neck", spec_low["actors"][0]["prompt"])
+
+            # 2. Continuity override -> raised
+            continuity = {"actors": {"Aethelgard": {"hood_state": "raised"}}}
+            spec_raised, inv_raised = compile_panel_spec.compile_panel(
+                shot_spec,
+                profiles,
+                passes_path,
+                continuity_state=continuity,
+            )
+            self.assertEqual(
+                inv_raised["rig_states"]["Aethelgard"],
+                {"hood_up": True, "hood_state": "raised"},
+            )
+            raised_checks = {c["id"]: c for c in inv_raised["checks"]}
+            self.assertEqual(raised_checks["hood_state:Aethelgard"]["expected"], "raised")
+            self.assertIn("wide loose draped hood pulled up over the crown", spec_raised["pass1"]["prompt"])
+            self.assertIn("wide loose draped hood pulled up over the crown", spec_raised["actors"][0]["prompt"])
+
+            # 3. Shot-level override beats continuity
+            shot_override = json.loads(json.dumps(shot_spec))
+            shot_override["actors"][0]["hood_state"] = "lowered"
+            _, inv_shot = compile_panel_spec.compile_panel(
+                shot_override,
+                profiles,
+                passes_path,
+                continuity_state=continuity,
+            )
+            self.assertEqual(
+                inv_shot["rig_states"]["Aethelgard"],
+                {"hood_up": False, "hood_state": "lowered"},
+            )
+
+    def test_pass3_prop_refinement_compiles_and_validates(self):
+        with TemporaryDirectory() as tmp:
+            root = Path(tmp)
+            passes_path = _write_passes_fixture(
+                root / "passes",
+                actors={"Krustus": {"camera_azimuth_deg": 0.0, "head_bbox": [90, 24, 156, 90]}},
+                prop_masks={"Plume": "mask_prop_Plume.png"},
+                prop_bboxes={"Plume": [76, 16, 108, 52]},
+            )
+            krustus_lora = root / "krustus.safetensors"
+            krustus_lora.write_bytes(b"weights")
+            profiles = {
+                "Krustus": {
+                    "trigger": "krustus_char",
+                    "lora_path": str(krustus_lora),
+                    "appearance": "gaunt roguish bard",
+                    "wardrobe": "dark felt tricorne hat",
+                }
+            }
+            shot_spec = {
+                "panel_id": "S04-001",
+                "scene_setting": "lantern-lit alley",
+                "actors": [{"name": "Krustus", "angle_label": "front bust"}],
+                "props": [
+                    {
+                        "name": "Plume",
+                        "prompt": "tmr_e5_ink, crimson feather plume with red berries and carved bone tooth tucked into hatband",
+                        "character_lora_owner": "Krustus",
+                        "lora_scale": 0.7,
+                        "pad_px": 24,
+                    }
+                ],
+            }
+
+            ink_spec, invariants = compile_panel_spec.compile_panel(shot_spec, profiles, passes_path)
+            validated = ink_panel.validate_panel_spec(ink_spec, base_dir=passes_path.parent)
+            self.assertEqual(len(validated.props), 1)
+            self.assertEqual(validated.props[0].name, "Plume")
+            self.assertEqual(validated.props[0].pad_px, 24)
+            self.assertIsNotNone(validated.props[0].character_lora)
+            assert validated.props[0].character_lora is not None
+            self.assertEqual(validated.props[0].character_lora.scale, 0.7)
+
+            checks_by_id = {c["id"]: c for c in invariants["checks"]}
+            self.assertIn("prop_detail:Plume", checks_by_id)
+            self.assertTrue(checks_by_id["prop_detail:Plume"]["critical"])
+            self.assertEqual(checks_by_id["prop_detail:Plume"]["actor"], "Krustus")
+
+            # Missing prop in passes.prop_masks fails cleanly
+            bad_shot = json.loads(json.dumps(shot_spec))
+            bad_shot["props"][0]["name"] = "AbsentProp"
+            with self.assertRaisesRegex(ValueError, "prop_masks"):
+                compile_panel_spec.compile_panel(bad_shot, profiles, passes_path)
+
+    def test_azimuth_fallback_occlusion_candle_and_validation_errors(self):
+        with TemporaryDirectory() as tmp:
+            root = Path(tmp)
+            passes_path = _write_passes_fixture(
+                root / "passes",
+                actors={"Hero": {"head_bbox": [80, 20, 140, 80]}},  # omits camera_azimuth_deg
+            )
+            profiles = {
+                "Hero": {
+                    "appearance": "weathered scout",
+                    "asymmetric_props": [
+                        {"side": "R", "text": "scar above {side} brow"},
+                        {"side": "L", "text": "quiver on {side} shoulder"},
+                    ],
+                }
+            }
+
+            # Missing azimuth in both passes.json and shot_spec raises ValueError
+            with self.assertRaisesRegex(ValueError, "camera_azimuth_deg"):
+                compile_panel_spec.compile_panel(
+                    {"panel_id": "S05-001", "actors": [{"name": "Hero"}]},
+                    profiles,
+                    passes_path,
+                )
+
+            # Explicit azimuth=80.0 falls back cleanly, omits occluded 'R' scar from prompt & invariants
+            ink_spec, invariants = compile_panel_spec.compile_panel(
+                {
+                    "panel_id": "S05-001",
+                    "scene_has_candle": True,
+                    "scene_lighting": "warm amber candlelight",
+                    "actors": [{"name": "Hero", "camera_azimuth_deg": 80.0}],
+                },
+                profiles,
+                passes_path,
+            )
+            self.assertNotIn("scar", ink_spec["actors"][0]["prompt"])
+            self.assertIn("quiver on viewer's right shoulder", ink_spec["actors"][0]["prompt"])
+            check_ids = {c["id"] for c in invariants["checks"]}
+            self.assertNotIn("prop_side:Hero:0", check_ids)
+            self.assertIn("prop_side:Hero:1", check_ids)
+            self.assertNotIn("no_stray_candles", check_ids)
+
+            # Stray candlelight when scene_has_candle=False rejected
+            with self.assertRaisesRegex(ValueError, "candlelight"):
+                compile_panel_spec.compile_panel(
+                    {
+                        "panel_id": "S05-002",
+                        "scene_has_candle": False,
+                        "scene_lighting": "warm amber candlelight",
+                        "actors": [{"name": "Hero", "camera_azimuth_deg": 0.0}],
+                    },
+                    profiles,
+                    passes_path,
+                )
+
+    def test_cli_writes_spec_and_invariants_atomically(self):
+        with TemporaryDirectory() as tmp:
+            root = Path(tmp)
+            passes_path = _write_passes_fixture(
+                root / "passes",
+                actors={"Regnor": {"camera_azimuth_deg": 0.0, "head_bbox": [80, 20, 140, 80]}},
+                prop_masks={"Shield": "mask_prop_Shield.png"},
+                prop_bboxes={"Shield": [40, 70, 110, 150]},
+            )
+            loras_dir = root / "loras"
+            loras_dir.mkdir()
+            style_lora = loras_dir / "style.safetensors"
+            regnor_lora = loras_dir / "regnor.safetensors"
+            style_lora.write_bytes(b"style")
+            regnor_lora.write_bytes(b"regnor")
+
+            configs_dir = root / "configs"
+            configs_dir.mkdir()
+            shot_path = configs_dir / "shot.json"
+            profiles_path = configs_dir / "profiles.json"
+            continuity_path = configs_dir / "continuity.json"
+            identity_path = configs_dir / "identity.json"
+
+            shot_path.write_text(
+                json.dumps(
+                    {
+                        "panel_id": "S06-003",
+                        "scene_setting": "torchlit watchpost",
+                        "style_lora": {"path": "../loras/style.safetensors", "scale": 1.0},
+                        "actors": [{"name": "Regnor", "angle_label": "front bust"}],
+                        "props": [
+                            {
+                                "name": "Shield",
+                                "prompt": "riveted navy heater shield with gold sunburst emblem",
+                                "character_lora_owner": "Regnor",
+                            }
+                        ],
+                    }
+                ),
+                encoding="utf-8",
+            )
+            profiles_path.write_text(
+                json.dumps(
+                    {
+                        "Regnor": {
+                            "trigger": "regnor_char",
+                            "lora_path": "../loras/regnor.safetensors",
+                            "default_hood_state": "raised",
+                            "appearance": "broad-shouldered human watchman",
+                            "wardrobe": "woven chainmail and ivory cloak",
+                        }
+                    }
+                ),
+                encoding="utf-8",
+            )
+            continuity_path.write_text(
+                json.dumps({"actors": {"Regnor": {"hood_state": "lowered"}}}),
+                encoding="utf-8",
+            )
+            identity_path.write_text(
+                json.dumps(
+                    {
+                        "Regnor": {
+                            "traits": {
+                                "shield": {"value": "single navy heater shield", "guide": "One shield only"},
+                            }
+                        }
+                    }
+                ),
+                encoding="utf-8",
+            )
+
+            out_spec = root / "out" / "panel_ink.json"
+            out_inv = root / "out" / "invariants.json"
+            buf = io.StringIO()
+            with redirect_stdout(buf):
+                rc = compile_panel_spec.cli(
+                    [
+                        "--shot",
+                        str(shot_path),
+                        "--profiles",
+                        str(profiles_path),
+                        "--passes-manifest",
+                        str(passes_path),
+                        "--continuity",
+                        str(continuity_path),
+                        "--identity",
+                        str(identity_path),
+                        "--out-spec",
+                        str(out_spec),
+                        "--out-invariants",
+                        str(out_inv),
+                    ]
+                )
+            self.assertEqual(rc, 0)
+            summary = json.loads(buf.getvalue())
+            self.assertEqual(summary["panel_id"], "S06-003")
+            self.assertEqual(summary["actors"], ["Regnor"])
+            self.assertEqual(summary["props"], ["Shield"])
+
+            # Load written spec from out_spec location via ink_panel.load_spec_file
+            loaded = ink_panel.load_spec_file(out_spec)
+            self.assertEqual(loaded.actors[0].name, "Regnor")
+            self.assertEqual(loaded.props[0].name, "Shield")
+
+            written_inv = json.loads(out_inv.read_text(encoding="utf-8"))
+            self.assertEqual(
+                written_inv["rig_states"]["Regnor"],
+                {"hood_up": False, "hood_state": "lowered"},
+            )
+
+    def test_cross_dir_output_resolves_canonical_paths_and_primary_beats_fallback(self):
+        with TemporaryDirectory() as tmp:
+            root = Path(tmp)
+            passes_dir = root / "passes"
+            passes_path = _write_passes_fixture(
+                passes_dir,
+                actors={"Hero": {"camera_azimuth_deg": 0.0, "head_bbox": [80, 20, 140, 80]}},
+            )
+            passes_style = passes_dir / "style.safetensors"
+            passes_hero = passes_dir / "hero.safetensors"
+            passes_style.write_bytes(b"passes-style")
+            passes_hero.write_bytes(b"passes-hero")
+
+            shot_payload = {
+                "panel_id": "S07-001",
+                "scene_setting": "moonlit courtyard",
+                "style_lora": {"path": "style.safetensors", "scale": 1.0},
+                "actors": [{"name": "Hero", "angle_label": "front bust"}],
+            }
+            profiles_payload = {
+                "Hero": {
+                    "trigger": "hero_char",
+                    "lora_path": "hero.safetensors",
+                    "appearance": "weathered courier",
+                    "wardrobe": "dark wool cloak",
+                }
+            }
+
+            # 1. All inputs in passes/ and --out-spec in compiled/ elsewhere -> ink_panel.load_spec_file succeeds.
+            shot_in_passes = passes_dir / "shot.json"
+            profiles_in_passes = passes_dir / "profiles.json"
+            shot_in_passes.write_text(json.dumps(shot_payload), encoding="utf-8")
+            profiles_in_passes.write_text(json.dumps(profiles_payload), encoding="utf-8")
+
+            compiled_dir = root / "compiled"
+            out_spec = compiled_dir / "panel_ink.json"
+            out_inv = compiled_dir / "invariants.json"
+            buf = io.StringIO()
+            with redirect_stdout(buf):
+                rc = compile_panel_spec.cli(
+                    [
+                        "--shot",
+                        str(shot_in_passes),
+                        "--profiles",
+                        str(profiles_in_passes),
+                        "--passes-manifest",
+                        str(passes_path),
+                        "--out-spec",
+                        str(out_spec),
+                        "--out-invariants",
+                        str(out_inv),
+                    ]
+                )
+            self.assertEqual(rc, 0)
+            loaded = ink_panel.load_spec_file(out_spec)
+            assert loaded.style_lora is not None
+            self.assertEqual(loaded.style_lora.path, passes_style.resolve())
+            assert loaded.actors[0].character_lora is not None
+            self.assertEqual(loaded.actors[0].character_lora.path, passes_hero.resolve())
+            self.assertEqual(loaded.passes_manifest, passes_path.resolve())
+
+            # 2. Direct Python API compile_panel also writes canonical resolved paths back into ink_spec.
+            direct_spec, _ = compile_panel_spec.compile_panel(
+                shot_payload,
+                profiles_payload,
+                passes_path,
+            )
+            self.assertEqual(direct_spec["style_lora"]["path"], str(passes_style.resolve()))
+            self.assertEqual(
+                direct_spec["actors"][0]["character_lora"]["path"],
+                str(passes_hero.resolve()),
+            )
+            self.assertEqual(direct_spec["passes_manifest"], str(passes_path.resolve()))
+            direct_out = compiled_dir / "direct_panel_ink.json"
+            direct_out.write_text(json.dumps(direct_spec, indent=2), encoding="utf-8")
+            self.assertEqual(ink_panel.load_spec_file(direct_out).style_lora.path, passes_style.resolve())  # type: ignore[union-attr]
+
+            # 3. When both primary_dir (configs/) and fallback_dir (passes/) have same filename, primary_dir wins!
+            configs_dir = root / "configs"
+            configs_dir.mkdir()
+            primary_style = configs_dir / "style.safetensors"
+            primary_hero = configs_dir / "hero.safetensors"
+            primary_style.write_bytes(b"primary-style")
+            primary_hero.write_bytes(b"primary-hero")
+            shot_in_configs = configs_dir / "shot.json"
+            profiles_in_configs = configs_dir / "profiles.json"
+            shot_in_configs.write_text(json.dumps(shot_payload), encoding="utf-8")
+            profiles_in_configs.write_text(json.dumps(profiles_payload), encoding="utf-8")
+
+            out_primary_spec = compiled_dir / "primary_panel_ink.json"
+            out_primary_inv = compiled_dir / "primary_invariants.json"
+            with redirect_stdout(io.StringIO()):
+                rc_primary = compile_panel_spec.cli(
+                    [
+                        "--shot",
+                        str(shot_in_configs),
+                        "--profiles",
+                        str(profiles_in_configs),
+                        "--passes-manifest",
+                        str(passes_path),
+                        "--out-spec",
+                        str(out_primary_spec),
+                        "--out-invariants",
+                        str(out_primary_inv),
+                    ]
+                )
+            self.assertEqual(rc_primary, 0)
+            loaded_primary = ink_panel.load_spec_file(out_primary_spec)
+            assert loaded_primary.style_lora is not None
+            self.assertEqual(loaded_primary.style_lora.path, primary_style.resolve())
+            assert loaded_primary.actors[0].character_lora is not None
+            self.assertEqual(loaded_primary.actors[0].character_lora.path, primary_hero.resolve())
+
+
+if __name__ == "__main__":
+    unittest.main()

@@ -75,6 +75,19 @@ def _make_fake_mflux_python(script_path: Path) -> Path:
         "        in_p.write_bytes(png_bytes)\n"
         "        head_p.write_bytes(png_bytes)\n"
         "        actor_outputs[name] = {'input_crop': str(in_p), 'head': str(head_p)}\n"
+        "props = job.get('props', [])\n"
+        "prop_boxes = {}\n"
+        "prop_outputs = {}\n"
+        "for idx, prop in enumerate(props):\n"
+        "    pname = prop['name']\n"
+        "    px0 = idx * 32\n"
+        "    prop_boxes[pname] = [px0, 0, min(w, px0 + 48), min(h, 48)]\n"
+        "    if not job.get('prepare_only', False):\n"
+        "        pin_p = out_dir / f'prop_{pname}_in.png'\n"
+        "        pout_p = out_dir / f'prop_{pname}_out.png'\n"
+        "        pin_p.write_bytes(png_bytes)\n"
+        "        pout_p.write_bytes(png_bytes)\n"
+        "        prop_outputs[pname] = {'input_crop': str(pin_p), 'refined': str(pout_p)}\n"
         "result = {\n"
         "    'schema_version': 1,\n"
         "    'prepare_only': bool(job.get('prepare_only', False)),\n"
@@ -83,6 +96,8 @@ def _make_fake_mflux_python(script_path: Path) -> Path:
         "    'head_boxes': head_boxes,\n"
         "    'timings': {'cel_guide_seconds': 0.01, 'total_seconds': 0.02},\n"
         "}\n"
+        "if prop_boxes:\n"
+        "    result['prop_boxes'] = prop_boxes\n"
         "if not job.get('prepare_only', False):\n"
         "    pass1_p = out_dir / 'pass1.png'\n"
         "    comp_p = out_dir / 'final_composite.png'\n"
@@ -92,6 +107,9 @@ def _make_fake_mflux_python(script_path: Path) -> Path:
         "    result['actors'] = actor_outputs\n"
         "    result['final_composite'] = str(comp_p)\n"
         "    result['timings'].update({'pass1_seconds': 0.1, 'actors': {a['name']: 0.05 for a in actors}, 'composite_seconds': 0.01})\n"
+        "    if prop_outputs:\n"
+        "        result['props'] = prop_outputs\n"
+        "        result['timings']['props'] = {p['name']: 0.03 for p in props}\n"
         "Path(args[out_idx]).write_text(json.dumps(result, indent=2) + '\\n', encoding='utf-8')\n"
     )
     script_path.write_text(script, encoding="utf-8")
@@ -1076,6 +1094,495 @@ class InkPanelTests(unittest.TestCase):
                 ),
             )
             self.assertNotEqual(plan_3d["head_boxes"]["Wulfric"], plan_2d["head_boxes"]["Wulfric"])
+
+    def test_pass3_prop_spec_validation_and_receipt_backwards_compatibility(self):
+        with TemporaryDirectory() as tmp:
+            root = Path(tmp)
+            passes_dir = root / "passes"
+            passes_dir.mkdir()
+            png = _make_png(256, 192)
+            (passes_dir / "lit.png").write_bytes(png)
+            (passes_dir / "lineart.png").write_bytes(png)
+            (passes_dir / "mask_Krustus.png").write_bytes(png)
+            (passes_dir / "mask_prop_Plume.png").write_bytes(png)
+            (passes_dir / "mask_prop_Charm.png").write_bytes(png)
+            (passes_dir / "passes.json").write_text(
+                json.dumps(
+                    {
+                        "width": 256,
+                        "height": 192,
+                        "lit": "lit.png",
+                        "lineart": "lineart.png",
+                        "masks": {"Krustus": "mask_Krustus.png"},
+                        "prop_masks": {
+                            "Plume": "mask_prop_Plume.png",
+                            "Charm": "mask_prop_Charm.png",
+                        },
+                        "prop_bboxes": {
+                            "Plume": [20, 12, 68, 72],
+                            "Charm": None,
+                        },
+                    }
+                ),
+                encoding="utf-8",
+            )
+            style_lora = root / "style.safetensors"
+            style_lora.write_bytes(b"style-weights")
+            krustus_lora = root / "krustus.safetensors"
+            krustus_lora.write_bytes(b"krustus-weights")
+
+            # Valid manifest spec with Pass 3 prop (and None bbox ignored cleanly)
+            spec_data = {
+                "schema_version": 1,
+                "passes_manifest": "passes/passes.json",
+                "style_lora": {"path": "style.safetensors", "scale": 1.0},
+                "pass1": {"prompt": "tmr_e5_ink, gothic comic panel"},
+                "actors": [{"name": "Krustus", "prompt": "gaunt roguish bard"}],
+                "props": [
+                    {
+                        "name": "Plume",
+                        "prompt": "crimson feather plume in hatband",
+                        "character_lora": {"path": "krustus.safetensors", "scale": 0.75},
+                    },
+                    {
+                        "name": "Charm",
+                        "prompt": "carved bone charm on hat brim",
+                        "style_scale": 0.0,
+                        "size": 256,
+                        "pad_px": 16,
+                        "dilate_px": 7,
+                        "feather_px": 3.0,
+                        "box_margin_px": 6,
+                    },
+                ],
+            }
+            spec = ink_panel.validate_panel_spec(spec_data, base_dir=root)
+            self.assertEqual(
+                spec.prop_masks,
+                {
+                    "Plume": (passes_dir / "mask_prop_Plume.png").resolve(),
+                    "Charm": (passes_dir / "mask_prop_Charm.png").resolve(),
+                },
+            )
+            self.assertEqual(spec.prop_bboxes, {"Plume": (20, 12, 68, 72)})
+            self.assertEqual(len(spec.props), 2)
+            self.assertEqual(spec.props[0].style_scale, 0.50)
+            self.assertEqual(spec.props[0].image_strength, 0.38)
+            self.assertEqual(spec.props[0].pad_px, 28)
+            self.assertEqual(spec.props[0].guide_blend, 0.25)
+            self.assertEqual(spec.props[0].dilate_px, 9)
+            self.assertEqual(spec.props[0].feather_px, 5.0)
+            self.assertEqual(spec.props[0].character_lora.path, krustus_lora.resolve())
+            self.assertIsNone(spec.props[1].character_lora)
+            self.assertEqual(spec.props[1].box_margin_px, 6)
+
+            # Explicit mode with prop_masks / prop_bboxes
+            explicit_spec = ink_panel.validate_panel_spec(
+                {
+                    "schema_version": 1,
+                    "lit": "passes/lit.png",
+                    "lineart": "passes/lineart.png",
+                    "masks": {"Krustus": "passes/mask_Krustus.png"},
+                    "prop_masks": {"Plume": "passes/mask_prop_Plume.png"},
+                    "prop_bboxes": {"Plume": [20, 12, 68, 72], "Charm": None},
+                    "pass1": {"prompt": "tmr_e5_ink, gothic panel"},
+                    "actors": [{"name": "Krustus", "prompt": "gaunt bard"}],
+                    "props": [{"name": "Plume", "prompt": "crimson feather plume"}],
+                },
+                base_dir=root,
+            )
+            self.assertEqual(explicit_spec.prop_bboxes, {"Plume": (20, 12, 68, 72)})
+            self.assertEqual(explicit_spec.props[0].name, "Plume")
+
+            # Missing prop in prop_masks rejected
+            bad_missing = json.loads(json.dumps(spec_data))
+            bad_missing["props"] = [{"name": "MissingProp", "prompt": "silver buckle"}]
+            with self.assertRaisesRegex(ValueError, "not found in prop_masks"):
+                ink_panel.validate_panel_spec(bad_missing, base_dir=root)
+
+            # Duplicate prop in props list rejected
+            bad_dup = json.loads(json.dumps(spec_data))
+            bad_dup["props"] = [
+                {"name": "Plume", "prompt": "crimson feather"},
+                {"name": "Plume", "prompt": "duplicate feather"},
+            ]
+            with self.assertRaisesRegex(ValueError, "Duplicate prop in props list"):
+                ink_panel.validate_panel_spec(bad_dup, base_dir=root)
+
+            # Case-folded duplicate in prop_masks rejected
+            (passes_dir / "passes_dup_mask.json").write_text(
+                json.dumps(
+                    {
+                        "width": 256,
+                        "height": 192,
+                        "lit": "lit.png",
+                        "lineart": "lineart.png",
+                        "masks": {"Krustus": "mask_Krustus.png"},
+                        "prop_masks": {"Plume": "mask_prop_Plume.png", "plume": "mask_prop_Plume.png"},
+                    }
+                ),
+                encoding="utf-8",
+            )
+            with self.assertRaisesRegex(ValueError, "Duplicate key in prop_masks"):
+                ink_panel.validate_panel_spec(
+                    dict(spec_data, passes_manifest="passes/passes_dup_mask.json", props=[]),
+                    base_dir=root,
+                )
+
+            # Path traversal in passes.json prop_masks rejected
+            (root / "outside.png").write_bytes(png)
+            (passes_dir / "passes_escape.json").write_text(
+                json.dumps(
+                    {
+                        "width": 256,
+                        "height": 192,
+                        "lit": "lit.png",
+                        "lineart": "lineart.png",
+                        "masks": {"Krustus": "mask_Krustus.png"},
+                        "prop_masks": {"Plume": "../outside.png"},
+                    }
+                ),
+                encoding="utf-8",
+            )
+            with self.assertRaisesRegex(ValueError, "escapes"):
+                ink_panel.validate_panel_spec(
+                    dict(spec_data, passes_manifest="passes/passes_escape.json", props=[]),
+                    base_dir=root,
+                )
+
+            # Bad prop_bboxes rejected
+            for bad_bbox in ([20, 12, 300, 72], [20, 12, 20, 72], [20, 12, 68], "bad", [True, 0, 10, 10]):
+                (passes_dir / "passes_bad_bbox.json").write_text(
+                    json.dumps(
+                        {
+                            "width": 256,
+                            "height": 192,
+                            "lit": "lit.png",
+                            "lineart": "lineart.png",
+                            "masks": {"Krustus": "mask_Krustus.png"},
+                            "prop_masks": {"Plume": "mask_prop_Plume.png"},
+                            "prop_bboxes": {"Plume": bad_bbox},
+                        }
+                    ),
+                    encoding="utf-8",
+                )
+                with self.assertRaises(ValueError):
+                    ink_panel.validate_panel_spec(
+                        dict(spec_data, passes_manifest="passes/passes_bad_bbox.json", props=[]),
+                        base_dir=root,
+                    )
+
+            # Negative phrasing, even dilate_px, non-16 size rejected on props
+            bad_prompt = json.loads(json.dumps(spec_data))
+            bad_prompt["props"][0]["prompt"] = "feather without beads"
+            with self.assertRaisesRegex(ValueError, "without beads"):
+                ink_panel.validate_panel_spec(bad_prompt, base_dir=root)
+
+            bad_dilate = json.loads(json.dumps(spec_data))
+            bad_dilate["props"][0]["dilate_px"] = 8
+            with self.assertRaisesRegex(ValueError, "odd integer"):
+                ink_panel.validate_panel_spec(bad_dilate, base_dir=root)
+
+            bad_size = json.loads(json.dumps(spec_data))
+            bad_size["props"][0]["size"] = 500
+            with self.assertRaisesRegex(ValueError, "multiple of 16"):
+                ink_panel.validate_panel_spec(bad_size, base_dir=root)
+
+            # CLI prepare-only and full run with Pass 3 props writes prop_boxes + outputs["props"]
+            fake_py = _make_fake_mflux_python(root / "fake_mflux_python")
+            spec_file = root / "spec_pass3.json"
+            spec_file.write_text(json.dumps(spec_data), encoding="utf-8")
+
+            prep_out = root / "prep_pass3"
+            with redirect_stdout(io.StringIO()):
+                rc = ink_panel.cli(
+                    [
+                        "--spec",
+                        str(spec_file),
+                        "--out",
+                        str(prep_out),
+                        "--prepare-only",
+                        "--mflux-python",
+                        str(fake_py),
+                    ]
+                )
+            self.assertEqual(rc, 0)
+            plan_p3 = json.loads((prep_out / "plan.json").read_text(encoding="utf-8"))
+            self.assertIn("Plume", plan_p3["prop_boxes"])
+            self.assertIn("Charm", plan_p3["prop_boxes"])
+
+            full_out = root / "full_pass3"
+            with redirect_stdout(io.StringIO()):
+                rc = ink_panel.cli(
+                    [
+                        "--spec",
+                        str(spec_file),
+                        "--out",
+                        str(full_out),
+                        "--mflux-python",
+                        str(fake_py),
+                    ]
+                )
+            self.assertEqual(rc, 0)
+            receipt_p3 = json.loads((full_out / "ink_receipt.json").read_text(encoding="utf-8"))
+            self.assertIn("Plume", receipt_p3["prop_boxes"])
+            self.assertIn("props", receipt_p3["outputs"])
+            self.assertEqual(
+                receipt_p3["outputs"]["props"]["Plume"]["refined"]["sha256"],
+                hashlib.sha256((full_out / "prop_Plume_out.png").read_bytes()).hexdigest(),
+            )
+            self.assertEqual(
+                receipt_p3["inputs"]["prop_masks"]["Plume"]["sha256"],
+                hashlib.sha256((passes_dir / "mask_prop_Plume.png").read_bytes()).hexdigest(),
+            )
+            self.assertEqual(
+                receipt_p3["loras"]["prop_loras"]["Plume"]["sha256"],
+                hashlib.sha256(b"krustus-weights").hexdigest(),
+            )
+
+            # Without props, existing receipt structure is preserved cleanly
+            no_props_file = root / "spec_no_props.json"
+            no_props_data = dict(spec_data)
+            no_props_data.pop("props")
+            no_props_file.write_text(json.dumps(no_props_data), encoding="utf-8")
+            no_props_out = root / "full_no_props"
+            with redirect_stdout(io.StringIO()):
+                rc = ink_panel.cli(
+                    [
+                        "--spec",
+                        str(no_props_file),
+                        "--out",
+                        str(no_props_out),
+                        "--mflux-python",
+                        str(fake_py),
+                    ]
+                )
+            self.assertEqual(rc, 0)
+            plan_np = json.loads((no_props_out / "plan.json").read_text(encoding="utf-8"))
+            receipt_np = json.loads((no_props_out / "ink_receipt.json").read_text(encoding="utf-8"))
+            self.assertNotIn("prop_boxes", plan_np)
+            self.assertNotIn("props", plan_np)
+            self.assertNotIn("prop_boxes", receipt_np)
+            self.assertNotIn("props", receipt_np["outputs"])
+            self.assertNotIn("prop_masks", receipt_np["inputs"])
+
+    @unittest.skipUnless(HAS_PIL_NUMPY, "PIL and numpy required for image math tests")
+    def test_compute_prop_box_3d_bbox_and_2d_fallback(self):
+        with TemporaryDirectory() as tmp:
+            mask_path = Path(tmp) / "mask_prop_Sword.png"
+            mask_arr = np.zeros((192, 256), dtype=np.uint8)
+            # Tall vertical prop at right side [180..210, 40..160]
+            mask_arr[40:160, 180:210] = 255
+            Image.fromarray(mask_arr, mode="L").save(mask_path)
+
+            # 3D prop_bbox takes precedence when provided
+            box_3d = ink_panel.compute_prop_box(
+                mask_path,
+                256,
+                192,
+                prop_bbox=[20, 30, 50, 70],
+                pad_px=28,
+            )
+            self.assertEqual(
+                box_3d,
+                ink_panel.square_head_box_from_bbox([20, 30, 50, 70], 256, 192, pad_px=28),
+            )
+
+            # None prop_bbox falls back to full 2D mask (head_fraction=1.0)
+            box_2d = ink_panel.compute_prop_box(
+                mask_path,
+                256,
+                192,
+                prop_bbox=None,
+                pad_px=12,
+            )
+            self.assertEqual(
+                box_2d,
+                ink_panel.compute_head_box(mask_path, 256, 192, head_fraction=1.0, pad_px=12),
+            )
+            # Covers full vertical span y=[40..160] (unlike head_fraction=0.44 which stops near y=92)
+            self.assertLessEqual(box_2d[1], 40)
+            self.assertGreaterEqual(box_2d[3], 160)
+
+    @unittest.skipUnless(HAS_PIL_NUMPY, "PIL and numpy required for image math tests")
+    def test_worker_pass3_runs_after_pass2_with_no_bake_lora_and_opaque_composite(self):
+        calls: list[dict[str, object]] = []
+
+        class FakeGenerated:
+            def __init__(self, img: Image.Image) -> None:
+                self.image = img
+
+            def save(self, path: str | Path, export_json_metadata: bool = False, overwrite: bool = False) -> None:
+                self.image.save(Path(path), format="PNG")
+
+        class FakeZImage:
+            def __init__(self, **kwargs):
+                calls.append({"init": kwargs})
+
+            def generate_image(self, **kwargs):
+                calls.append({"generate": kwargs})
+                w = int(kwargs["width"])
+                h = int(kwargs["height"])
+                prompt = str(kwargs["prompt"])
+                if "crimson feather" in prompt:
+                    # Pass 3 distinct green color
+                    return FakeGenerated(Image.new("RGB", (w, h), (30, 210, 40)))
+                if "gaunt bard" in prompt:
+                    # Pass 2 distinct blue-cyan color
+                    return FakeGenerated(Image.new("RGB", (w, h), (40, 80, 220)))
+                # Pass 1 base warm grey
+                return FakeGenerated(Image.new("RGB", (w, h), (140, 120, 100)))
+
+        with TemporaryDirectory() as tmp:
+            root = Path(tmp)
+            passes_dir = root / "passes"
+            passes_dir.mkdir()
+            Image.new("RGB", (256, 256), (90, 100, 110)).save(passes_dir / "lit.png")
+            Image.new("L", (256, 256), 255).save(passes_dir / "lineart.png")
+
+            # Actor mask covers x=[40..160], y=[40..180]
+            actor_mask = np.zeros((256, 256), dtype=np.uint8)
+            actor_mask[40:180, 40:160] = 255
+            Image.fromarray(actor_mask, mode="L").save(passes_dir / "mask_Krustus.png")
+
+            # Prop mask sits inside actor hat region x=[60..90], y=[50..80]
+            prop_mask = np.zeros((256, 256), dtype=np.uint8)
+            prop_mask[50:80, 60:90] = 255
+            Image.fromarray(prop_mask, mode="L").save(passes_dir / "mask_prop_Plume.png")
+
+            (passes_dir / "passes.json").write_text(
+                json.dumps(
+                    {
+                        "width": 256,
+                        "height": 256,
+                        "lit": "lit.png",
+                        "lineart": "lineart.png",
+                        "masks": {"Krustus": "mask_Krustus.png"},
+                        "actors": {"Krustus": {"head_bbox": [40, 40, 160, 140]}},
+                        "prop_masks": {"Plume": "mask_prop_Plume.png"},
+                        "prop_bboxes": {"Plume": [60, 50, 90, 80]},
+                    }
+                ),
+                encoding="utf-8",
+            )
+
+            style_lora = root / "style.safetensors"
+            style_lora.write_bytes(b"style")
+            char_lora = root / "krustus.safetensors"
+            char_lora.write_bytes(b"krustus")
+
+            spec = ink_panel.validate_panel_spec(
+                {
+                    "schema_version": 1,
+                    "passes_manifest": "passes/passes.json",
+                    "style_lora": {"path": "style.safetensors", "scale": 1.25},
+                    "pass1": {"prompt": "tmr_e5_ink, tavern panel", "image_strength": 0.16},
+                    "actors": [
+                        {
+                            "name": "Krustus",
+                            "prompt": "gaunt bard portrait",
+                            "character_lora": {"path": "krustus.safetensors", "scale": 0.9},
+                            "style_scale": 0.6,
+                            "pad_px": 16,
+                            "size": 128,
+                        }
+                    ],
+                    "props": [
+                        {
+                            "name": "Plume",
+                            "prompt": "crimson feather tucked in hatband",
+                            "character_lora": {"path": "krustus.safetensors", "scale": 0.8},
+                            "style_scale": 0.5,
+                            "pad_px": 24,
+                            "guide_blend": 0.25,
+                            "dilate_px": 7,
+                            "feather_px": 4.0,
+                            "size": 128,
+                        }
+                    ],
+                },
+                base_dir=root,
+            )
+            manifest = ink_panel.verify_mflux_manifest_no_bake(REAL_MFLUX_MANIFEST)
+            out_dir = root / "out"
+            out_dir.mkdir()
+            job_path = out_dir / "job.json"
+            res_path = out_dir / "res.json"
+            job_path.write_text(
+                json.dumps(
+                    ink_panel._spec_to_job_payload(
+                        spec, manifest=manifest, out_dir=out_dir, prepare_only=False
+                    )
+                ),
+                encoding="utf-8",
+            )
+
+            import types
+
+            fake_z_mod = types.ModuleType("mflux.models.z_image.variants.z_image")
+            fake_z_mod.ZImage = FakeZImage
+            fake_mc_mod = types.ModuleType("mflux.models.common.config.model_config")
+
+            class FakeModelConfig:
+                @staticmethod
+                def z_image_turbo():
+                    return "turbo"
+
+            fake_mc_mod.ModelConfig = FakeModelConfig
+
+            with patch.dict(
+                sys.modules,
+                {
+                    "mflux": types.ModuleType("mflux"),
+                    "mflux.models": types.ModuleType("mflux.models"),
+                    "mflux.models.common": types.ModuleType("mflux.models.common"),
+                    "mflux.models.common.config": types.ModuleType("mflux.models.common.config"),
+                    "mflux.models.common.config.model_config": fake_mc_mod,
+                    "mflux.models.z_image": types.ModuleType("mflux.models.z_image"),
+                    "mflux.models.z_image.variants": types.ModuleType("mflux.models.z_image.variants"),
+                    "mflux.models.z_image.variants.z_image": fake_z_mod,
+                },
+            ):
+                res = ink_panel.run_mlx_worker(job_path, res_path)
+
+            # Verify call sequence: Pass 1 -> Pass 2 -> Pass 3, all bake_lora=False
+            inits = [c["init"] for c in calls if "init" in c]
+            gens = [c["generate"] for c in calls if "generate" in c]
+            self.assertEqual(len(inits), 3)
+            self.assertEqual(len(gens), 3)
+            for init_kwargs in inits:
+                self.assertIs(init_kwargs["bake_lora"], False)
+            self.assertEqual(
+                inits[2]["lora_paths"],
+                [str(style_lora.resolve()), str(char_lora.resolve())],
+            )
+            self.assertEqual(inits[2]["lora_scales"], [0.5, 0.8])
+            self.assertIn("crimson feather", str(gens[2]["prompt"]))
+
+            # Verify Pass 3 cropped the POST-PASS-2 canvas (blue-cyan (40,80,220)) blended 0.25 with cel_guide!
+            pbox = tuple(res["prop_boxes"]["Plume"])
+            cel_crop = np.asarray(
+                Image.open(out_dir / "cel_guide.png").convert("RGB").crop(pbox).resize((128, 128), Image.Resampling.LANCZOS),
+                dtype=np.float32,
+            )
+            pass2_canvas = np.full((128, 128, 3), np.array([40.0, 80.0, 220.0], dtype=np.float32))
+            expected_prop_in = np.rint(0.75 * pass2_canvas + 0.25 * cel_crop)
+            prop_in_arr = np.asarray(
+                Image.open(out_dir / "prop_Plume_in.png").convert("RGB"), dtype=np.float32
+            )
+            self.assertLessEqual(float(np.max(np.abs(prop_in_arr - expected_prop_in))), 1.0)
+
+            # Verify final_composite.png has 100% opaque Pass 3 green inside prop mask core,
+            # while surrounding actor head outside prop halo stays Pass 2 blue-cyan!
+            final_arr = np.asarray(Image.open(out_dir / "final_composite.png").convert("RGB"))
+            self.assertTrue(
+                np.all(final_arr[50:80, 60:90] == np.array([30, 210, 40], dtype=np.uint8))
+            )
+            self.assertTrue(
+                np.all(final_arr[115:135, 115:135] == np.array([40, 80, 220], dtype=np.uint8))
+            )
+            self.assertIn("Plume", res["props"])
+            self.assertIn("Plume", res["timings"]["props"])
 
 
 if __name__ == "__main__":

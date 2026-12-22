@@ -386,6 +386,23 @@ class ActorPass2Spec:
     use_3d_head_bbox: bool = True
 
 
+@dataclass(frozen=True)
+class PropPass3Spec:
+    name: str
+    prompt: str
+    character_lora: LoraSpec | None = None
+    style_scale: float = 0.50
+    seed: int = 42
+    image_strength: float = 0.38
+    steps: int = 9
+    size: int = 512
+    pad_px: int = 28
+    guide_blend: float = 0.25
+    dilate_px: int = 9
+    feather_px: float = 5.0
+    box_margin_px: int | None = None
+
+
 def resolve_box_margin_px(
     pad_px: int,
     dilate_px: int,
@@ -412,6 +429,9 @@ class PanelInkSpec:
     allow_negative_phrases: bool = False
     passes_manifest: Path | None = None
     actor_head_bboxes: dict[str, tuple[int, int, int, int]] = field(default_factory=dict)
+    prop_masks: dict[str, Path] = field(default_factory=dict)
+    prop_bboxes: dict[str, tuple[int, int, int, int]] = field(default_factory=dict)
+    props: tuple[PropPass3Spec, ...] = ()
 
 
 def _parse_lora_spec(raw: Any, base_dir: Path, label: str) -> LoraSpec | None:
@@ -490,6 +510,63 @@ def parse_cel_guide_config(raw: Any) -> CelGuideConfig:
     )
 
 
+def _validate_pixel_bbox(
+    raw_bbox: Any,
+    *,
+    width: int,
+    height: int,
+    label: str,
+) -> tuple[int, int, int, int] | None:
+    if raw_bbox is None:
+        return None
+    if (
+        isinstance(raw_bbox, (str, bytes))
+        or not isinstance(raw_bbox, Sequence)
+        or len(raw_bbox) != 4
+    ):
+        raise ValueError(f"{label} must be a 4-element [x0, y0, x1, y1] list")
+    bx0 = _require_non_bool_int(raw_bbox[0], f"{label}[0]", minimum=0, maximum=width)
+    by0 = _require_non_bool_int(raw_bbox[1], f"{label}[1]", minimum=0, maximum=height)
+    bx1 = _require_non_bool_int(raw_bbox[2], f"{label}[2]", minimum=0, maximum=width)
+    by1 = _require_non_bool_int(raw_bbox[3], f"{label}[3]", minimum=0, maximum=height)
+    if bx1 <= bx0 or by1 <= by0:
+        raise ValueError(f"{label} must have positive area, got {[bx0, by0, bx1, by1]}")
+    return (bx0, by0, bx1, by1)
+
+
+def _parse_mask_map(
+    raw_masks: Any,
+    *,
+    base_dir: Path,
+    contain_within: Path | None,
+    label: str,
+    allow_empty: bool,
+) -> dict[str, Path]:
+    if raw_masks is None:
+        if allow_empty:
+            return {}
+        raise ValueError(f"{label} must be a non-empty object mapping name to mask path")
+    masks_obj = _require_dict(raw_masks, label)
+    if not masks_obj and not allow_empty:
+        raise ValueError(f"{label} must be a non-empty object mapping name to mask path")
+
+    masks: dict[str, Path] = {}
+    seen_keys: set[str] = set()
+    for raw_key, raw_mask_path in masks_obj.items():
+        clean_key = _require_safe_segment(raw_key, f"{label} key")
+        folded = clean_key.casefold()
+        if folded in seen_keys:
+            raise ValueError(f"Duplicate key in {label}: {clean_key!r}")
+        seen_keys.add(folded)
+        masks[clean_key] = _resolve_existing_file(
+            raw_mask_path,
+            base_dir,
+            f"{label}[{clean_key!r}]",
+            contain_within=contain_within,
+        )
+    return masks
+
+
 def validate_panel_spec(raw: Mapping[str, Any], *, base_dir: Path | None = None) -> PanelInkSpec:
     """Validate and normalize a panel ink JSON specification."""
     root = _require_dict(raw, "spec")
@@ -536,24 +613,13 @@ def validate_panel_spec(raw: Mapping[str, Any], *, base_dir: Path | None = None)
     lineart_path = _resolve_existing_file(
         passes_obj.get("lineart"), passes_base, "lineart", contain_within=contain_base
     )
-    masks_raw = _require_dict(passes_obj.get("masks"), "masks")
-    if not masks_raw:
-        raise ValueError("masks must be a non-empty object mapping actor name to mask path")
-
-    masks: dict[str, Path] = {}
-    seen_mask_keys: set[str] = set()
-    for raw_actor, raw_mask_path in masks_raw.items():
-        actor_key = _require_safe_segment(raw_actor, "masks key")
-        folded = actor_key.casefold()
-        if folded in seen_mask_keys:
-            raise ValueError(f"Duplicate mask actor key: {actor_key!r}")
-        seen_mask_keys.add(folded)
-        masks[actor_key] = _resolve_existing_file(
-            raw_mask_path,
-            passes_base,
-            f"masks[{actor_key!r}]",
-            contain_within=contain_base,
-        )
+    masks = _parse_mask_map(
+        passes_obj.get("masks"),
+        base_dir=passes_base,
+        contain_within=contain_base,
+        label="masks",
+        allow_empty=False,
+    )
 
     raw_width = passes_obj.get("width", root.get("width"))
     raw_height = passes_obj.get("height", root.get("height"))
@@ -580,34 +646,58 @@ def validate_panel_spec(raw: Mapping[str, Any], *, base_dir: Path | None = None)
                 raise ValueError(f"Duplicate actor in passes.actors: {actor_key!r}")
             seen_bbox_actors.add(folded_actor)
             meta = _require_dict(raw_meta, f"passes.actors[{actor_key!r}]")
-            raw_bbox = meta.get("head_bbox")
-            if raw_bbox is None:
-                continue
-            if (
-                isinstance(raw_bbox, (str, bytes))
-                or not isinstance(raw_bbox, Sequence)
-                or len(raw_bbox) != 4
-            ):
-                raise ValueError(
-                    f"passes.actors[{actor_key!r}].head_bbox must be a 4-element [x0, y0, x1, y1] list"
-                )
-            bx0 = _require_non_bool_int(
-                raw_bbox[0], f"passes.actors[{actor_key!r}].head_bbox[0]", minimum=0, maximum=width
+            bbox = _validate_pixel_bbox(
+                meta.get("head_bbox"),
+                width=width,
+                height=height,
+                label=f"passes.actors[{actor_key!r}].head_bbox",
             )
-            by0 = _require_non_bool_int(
-                raw_bbox[1], f"passes.actors[{actor_key!r}].head_bbox[1]", minimum=0, maximum=height
+            if bbox is not None:
+                actor_head_bboxes[actor_key] = bbox
+
+    if has_manifest and passes_obj.get("prop_masks") is not None and root.get("prop_masks") is not None:
+        raise ValueError("Provide 'prop_masks' in either 'passes_manifest' or explicit spec, not both")
+    if has_manifest and passes_obj.get("prop_masks") is not None:
+        prop_masks_raw = passes_obj.get("prop_masks")
+        prop_masks_base = passes_base
+        prop_masks_contain = contain_base
+    else:
+        prop_masks_raw = root.get("prop_masks") if has_manifest else passes_obj.get("prop_masks")
+        prop_masks_base = resolved_base
+        prop_masks_contain = None if has_manifest else contain_base
+    prop_masks = _parse_mask_map(
+        prop_masks_raw,
+        base_dir=prop_masks_base,
+        contain_within=prop_masks_contain,
+        label="prop_masks",
+        allow_empty=True,
+    )
+
+    if has_manifest and passes_obj.get("prop_bboxes") is not None and root.get("prop_bboxes") is not None:
+        raise ValueError("Provide 'prop_bboxes' in either 'passes_manifest' or explicit spec, not both")
+    if has_manifest and passes_obj.get("prop_bboxes") is not None:
+        prop_bboxes_raw = passes_obj.get("prop_bboxes")
+    else:
+        prop_bboxes_raw = root.get("prop_bboxes") if has_manifest else passes_obj.get("prop_bboxes")
+
+    prop_bboxes: dict[str, tuple[int, int, int, int]] = {}
+    if prop_bboxes_raw is not None:
+        prop_bboxes_obj = _require_dict(prop_bboxes_raw, "prop_bboxes")
+        seen_prop_bboxes: set[str] = set()
+        for raw_prop, raw_bbox in prop_bboxes_obj.items():
+            prop_key = _require_safe_segment(raw_prop, "prop_bboxes key")
+            folded_prop = prop_key.casefold()
+            if folded_prop in seen_prop_bboxes:
+                raise ValueError(f"Duplicate key in prop_bboxes: {prop_key!r}")
+            seen_prop_bboxes.add(folded_prop)
+            bbox = _validate_pixel_bbox(
+                raw_bbox,
+                width=width,
+                height=height,
+                label=f"prop_bboxes[{prop_key!r}]",
             )
-            bx1 = _require_non_bool_int(
-                raw_bbox[2], f"passes.actors[{actor_key!r}].head_bbox[2]", minimum=0, maximum=width
-            )
-            by1 = _require_non_bool_int(
-                raw_bbox[3], f"passes.actors[{actor_key!r}].head_bbox[3]", minimum=0, maximum=height
-            )
-            if bx1 <= bx0 or by1 <= by0:
-                raise ValueError(
-                    f"passes.actors[{actor_key!r}].head_bbox must have positive area, got {[bx0, by0, bx1, by1]}"
-                )
-            actor_head_bboxes[actor_key] = (bx0, by0, bx1, by1)
+            if bbox is not None:
+                prop_bboxes[prop_key] = bbox
 
     style_lora = _parse_lora_spec(root.get("style_lora"), resolved_base, "style_lora")
     cel_guide = parse_cel_guide_config(root.get("cel_guide"))
@@ -631,102 +721,18 @@ def validate_panel_spec(raw: Mapping[str, Any], *, base_dir: Path | None = None)
         steps=_require_non_bool_int(pass1_raw.get("steps", 9), "pass1.steps", minimum=1),
     )
 
-    actors_raw = root.get("actors")
-    if actors_raw is None:
-        actors_raw = []
-    if not isinstance(actors_raw, list):
-        raise ValueError("actors must be a list")
-
-    actors: list[ActorPass2Spec] = []
-    seen_actors: set[str] = set()
-    for idx, entry in enumerate(actors_raw):
-        item = _require_dict(entry, f"actors[{idx}]")
-        name = _require_safe_segment(item.get("name"), f"actors[{idx}].name")
-        if name not in masks:
-            raise ValueError(
-                f"actors[{idx}].name {name!r} not found in passes.masks ({sorted(masks.keys())})"
-            )
-        folded = name.casefold()
-        if folded in seen_actors:
-            raise ValueError(f"Duplicate actor in actors list: {name!r}")
-        seen_actors.add(folded)
-
-        size = _require_non_bool_int(item.get("size", 512), f"actors[{idx}].size", minimum=16)
-        if size % 16 != 0:
-            raise ValueError(f"actors[{idx}].size must be a multiple of 16, got {size}")
-
-        actors.append(
-            ActorPass2Spec(
-                name=name,
-                prompt=validate_positive_prompt(
-                    item.get("prompt"),
-                    allow_negative_phrases=allow_negative_phrases,
-                    label=f"actors[{idx}].prompt",
-                ),
-                character_lora=_parse_lora_spec(
-                    item.get("character_lora"),
-                    resolved_base,
-                    f"actors[{idx}].character_lora",
-                ),
-                style_scale=_require_finite_float(
-                    item.get("style_scale", 1.0),
-                    f"actors[{idx}].style_scale",
-                    minimum=0.0,
-                ),
-                seed=_require_non_bool_int(
-                    item.get("seed", 42), f"actors[{idx}].seed", minimum=0
-                ),
-                image_strength=_require_finite_float(
-                    item.get("image_strength", 0.42),
-                    f"actors[{idx}].image_strength",
-                    minimum=0.0,
-                    maximum=1.0,
-                    strictly_greater=True,
-                    strictly_less=True,
-                ),
-                steps=_require_non_bool_int(
-                    item.get("steps", 9), f"actors[{idx}].steps", minimum=1
-                ),
-                size=size,
-                head_fraction=_require_finite_float(
-                    item.get("head_fraction", 0.44),
-                    f"actors[{idx}].head_fraction",
-                    minimum=0.0,
-                    maximum=1.0,
-                    strictly_greater=True,
-                ),
-                pad_px=_require_non_bool_int(
-                    item.get("pad_px", 36), f"actors[{idx}].pad_px", minimum=0
-                ),
-                guide_blend=_require_finite_float(
-                    item.get("guide_blend", 0.0),
-                    f"actors[{idx}].guide_blend",
-                    minimum=0.0,
-                    maximum=1.0,
-                ),
-                dilate_px=_require_odd_int(
-                    item.get("dilate_px", 17), f"actors[{idx}].dilate_px", minimum=1
-                ),
-                feather_px=_require_finite_float(
-                    item.get("feather_px", 8.0),
-                    f"actors[{idx}].feather_px",
-                    minimum=0.0,
-                ),
-                box_margin_px=(
-                    _require_non_bool_int(
-                        item["box_margin_px"], f"actors[{idx}].box_margin_px", minimum=0
-                    )
-                    if item.get("box_margin_px") is not None
-                    else None
-                ),
-                allow_overlap=_require_bool(
-                    item.get("allow_overlap", False), f"actors[{idx}].allow_overlap"
-                ),
-                use_3d_head_bbox=_require_bool(
-                    item.get("use_3d_head_bbox", True), f"actors[{idx}].use_3d_head_bbox"
-                ),
-            )
-        )
+    actors = _parse_actors(
+        root.get("actors"),
+        masks=masks,
+        resolved_base=resolved_base,
+        allow_negative_phrases=allow_negative_phrases,
+    )
+    props = _parse_props(
+        root.get("props"),
+        prop_masks=prop_masks,
+        resolved_base=resolved_base,
+        allow_negative_phrases=allow_negative_phrases,
+    )
 
     return PanelInkSpec(
         schema_version=schema_version,
@@ -738,11 +744,186 @@ def validate_panel_spec(raw: Mapping[str, Any], *, base_dir: Path | None = None)
         style_lora=style_lora,
         cel_guide=cel_guide,
         pass1=pass1,
-        actors=tuple(actors),
+        actors=actors,
         allow_negative_phrases=allow_negative_phrases,
         passes_manifest=passes_manifest_path,
         actor_head_bboxes=actor_head_bboxes,
+        prop_masks=prop_masks,
+        prop_bboxes=prop_bboxes,
+        props=props,
     )
+
+
+def _parse_crop_pass_common(
+    item: Mapping[str, Any],
+    label: str,
+    *,
+    resolved_base: Path,
+    allow_negative_phrases: bool,
+    default_style_scale: float,
+    default_image_strength: float,
+    default_pad_px: int,
+    default_guide_blend: float,
+    default_dilate_px: int,
+    default_feather_px: float,
+) -> dict[str, Any]:
+    size = _require_non_bool_int(item.get("size", 512), f"{label}.size", minimum=16)
+    if size % 16 != 0:
+        raise ValueError(f"{label}.size must be a multiple of 16, got {size}")
+    return {
+        "prompt": validate_positive_prompt(
+            item.get("prompt"),
+            allow_negative_phrases=allow_negative_phrases,
+            label=f"{label}.prompt",
+        ),
+        "character_lora": _parse_lora_spec(
+            item.get("character_lora"),
+            resolved_base,
+            f"{label}.character_lora",
+        ),
+        "style_scale": _require_finite_float(
+            item.get("style_scale", default_style_scale),
+            f"{label}.style_scale",
+            minimum=0.0,
+        ),
+        "seed": _require_non_bool_int(item.get("seed", 42), f"{label}.seed", minimum=0),
+        "image_strength": _require_finite_float(
+            item.get("image_strength", default_image_strength),
+            f"{label}.image_strength",
+            minimum=0.0,
+            maximum=1.0,
+            strictly_greater=True,
+            strictly_less=True,
+        ),
+        "steps": _require_non_bool_int(item.get("steps", 9), f"{label}.steps", minimum=1),
+        "size": size,
+        "pad_px": _require_non_bool_int(item.get("pad_px", default_pad_px), f"{label}.pad_px", minimum=0),
+        "guide_blend": _require_finite_float(
+            item.get("guide_blend", default_guide_blend),
+            f"{label}.guide_blend",
+            minimum=0.0,
+            maximum=1.0,
+        ),
+        "dilate_px": _require_odd_int(
+            item.get("dilate_px", default_dilate_px), f"{label}.dilate_px", minimum=1
+        ),
+        "feather_px": _require_finite_float(
+            item.get("feather_px", default_feather_px),
+            f"{label}.feather_px",
+            minimum=0.0,
+        ),
+        "box_margin_px": (
+            _require_non_bool_int(
+                item["box_margin_px"], f"{label}.box_margin_px", minimum=0
+            )
+            if item.get("box_margin_px") is not None
+            else None
+        ),
+    }
+
+
+def _parse_actors(
+    actors_raw: Any,
+    *,
+    masks: Mapping[str, Path],
+    resolved_base: Path,
+    allow_negative_phrases: bool,
+) -> tuple[ActorPass2Spec, ...]:
+    if actors_raw is None:
+        return ()
+    if not isinstance(actors_raw, list):
+        raise ValueError("actors must be a list")
+
+    actors: list[ActorPass2Spec] = []
+    seen_actors: set[str] = set()
+    for idx, entry in enumerate(actors_raw):
+        label = f"actors[{idx}]"
+        item = _require_dict(entry, label)
+        name = _require_safe_segment(item.get("name"), f"{label}.name")
+        if name not in masks:
+            raise ValueError(
+                f"{label}.name {name!r} not found in passes.masks ({sorted(masks.keys())})"
+            )
+        folded = name.casefold()
+        if folded in seen_actors:
+            raise ValueError(f"Duplicate actor in actors list: {name!r}")
+        seen_actors.add(folded)
+
+        common = _parse_crop_pass_common(
+            item,
+            label,
+            resolved_base=resolved_base,
+            allow_negative_phrases=allow_negative_phrases,
+            default_style_scale=1.0,
+            default_image_strength=0.42,
+            default_pad_px=36,
+            default_guide_blend=0.0,
+            default_dilate_px=17,
+            default_feather_px=8.0,
+        )
+        actors.append(
+            ActorPass2Spec(
+                name=name,
+                head_fraction=_require_finite_float(
+                    item.get("head_fraction", 0.44),
+                    f"{label}.head_fraction",
+                    minimum=0.0,
+                    maximum=1.0,
+                    strictly_greater=True,
+                ),
+                allow_overlap=_require_bool(
+                    item.get("allow_overlap", False), f"{label}.allow_overlap"
+                ),
+                use_3d_head_bbox=_require_bool(
+                    item.get("use_3d_head_bbox", True), f"{label}.use_3d_head_bbox"
+                ),
+                **common,
+            )
+        )
+    return tuple(actors)
+
+
+def _parse_props(
+    props_raw: Any,
+    *,
+    prop_masks: Mapping[str, Path],
+    resolved_base: Path,
+    allow_negative_phrases: bool,
+) -> tuple[PropPass3Spec, ...]:
+    if props_raw is None:
+        return ()
+    if not isinstance(props_raw, list):
+        raise ValueError("props must be a list")
+
+    props: list[PropPass3Spec] = []
+    seen_props: set[str] = set()
+    for idx, entry in enumerate(props_raw):
+        label = f"props[{idx}]"
+        item = _require_dict(entry, label)
+        name = _require_safe_segment(item.get("name"), f"{label}.name")
+        if name not in prop_masks:
+            raise ValueError(
+                f"{label}.name {name!r} not found in prop_masks ({sorted(prop_masks.keys())})"
+            )
+        folded = name.casefold()
+        if folded in seen_props:
+            raise ValueError(f"Duplicate prop in props list: {name!r}")
+        seen_props.add(folded)
+
+        common = _parse_crop_pass_common(
+            item,
+            label,
+            resolved_base=resolved_base,
+            allow_negative_phrases=allow_negative_phrases,
+            default_style_scale=0.50,
+            default_image_strength=0.38,
+            default_pad_px=28,
+            default_guide_blend=0.25,
+            default_dilate_px=9,
+            default_feather_px=5.0,
+        )
+        props.append(PropPass3Spec(name=name, **common))
+    return tuple(props)
 
 
 def load_spec_file(spec_path: Path) -> PanelInkSpec:
@@ -929,6 +1110,26 @@ def compute_head_box(
     return square_head_box_from_bbox((hx0, y0, hx1, head_y1), full_w, full_h, pad_px=pad_px)
 
 
+def compute_prop_box(
+    prop_mask_path: Any,
+    full_w: int,
+    full_h: int,
+    *,
+    prop_bbox: Sequence[int | float] | None = None,
+    pad_px: int = 28,
+) -> tuple[int, int, int, int]:
+    """Compute a square prop micro-crop box from a 3D prop_bbox or 2D mask fallback."""
+    if prop_bbox is not None:
+        return square_head_box_from_bbox(prop_bbox, full_w, full_h, pad_px=pad_px)
+    return compute_head_box(
+        prop_mask_path,
+        full_w,
+        full_h,
+        head_fraction=1.0,
+        pad_px=pad_px,
+    )
+
+
 def _boxes_overlap(box_a: tuple[int, int, int, int], box_b: tuple[int, int, int, int]) -> bool:
     ax0, ay0, ax1, ay1 = box_a
     bx0, by0, bx1, by1 = box_b
@@ -1038,7 +1239,7 @@ def composite_head_opaque_interior(
     return result
 
 
-def _actor_loras(spec: PanelInkSpec, actor: ActorPass2Spec) -> tuple[list[str], list[float]]:
+def _actor_loras(spec: PanelInkSpec, actor: ActorPass2Spec | PropPass3Spec) -> tuple[list[str], list[float]]:
     paths: list[str] = []
     scales: list[float] = []
     if spec.style_lora is not None and actor.style_scale > 0.0:
@@ -1065,7 +1266,7 @@ def _spec_to_job_payload(
             return None
         return {"center": list(w.center), "radius": list(w.radius), "rgb": list(w.rgb)}
 
-    return {
+    payload: dict[str, Any] = {
         "schema_version": 1,
         "prepare_only": bool(prepare_only),
         "out_dir": str(out_dir),
@@ -1134,6 +1335,40 @@ def _spec_to_job_payload(
             for actor in spec.actors
         ],
     }
+    if spec.props:
+        payload["prop_masks"] = {k: str(v) for k, v in spec.prop_masks.items()}
+        payload["props"] = [
+            {
+                "name": prop.name,
+                "prompt": prop.prompt,
+                "character_lora": (
+                    {"path": str(prop.character_lora.path), "scale": prop.character_lora.scale}
+                    if prop.character_lora is not None
+                    else None
+                ),
+                "style_scale": prop.style_scale,
+                "seed": prop.seed,
+                "image_strength": prop.image_strength,
+                "steps": prop.steps,
+                "size": prop.size,
+                "pad_px": prop.pad_px,
+                "guide_blend": prop.guide_blend,
+                "dilate_px": prop.dilate_px,
+                "feather_px": prop.feather_px,
+                "box_margin_px": resolve_box_margin_px(
+                    prop.pad_px, prop.dilate_px, prop.box_margin_px
+                ),
+                "prop_bbox": (
+                    list(spec.prop_bboxes[prop.name])
+                    if prop.name in spec.prop_bboxes
+                    else None
+                ),
+                "lora_paths": _actor_loras(spec, prop)[0],
+                "lora_scales": _actor_loras(spec, prop)[1],
+            }
+            for prop in spec.props
+        ]
+    return payload
 
 
 def run_mlx_worker(job_path: Path, out_result_path: Path) -> dict[str, Any]:
@@ -1200,6 +1435,29 @@ def run_mlx_worker(job_path: Path, out_result_path: Path) -> dict[str, Any]:
         allow_map[name] = bool(actor.get("allow_overlap", False))
     assert_non_overlapping_boxes(head_boxes, allow_overlap=allow_map)
 
+    raw_prop_masks = job.get("prop_masks") or {}
+    if not isinstance(raw_prop_masks, dict):
+        raise ValueError("prop_masks must be an object")
+    prop_masks: dict[str, Path] = {}
+    for raw_key, raw_val in raw_prop_masks.items():
+        safe_key = _require_safe_segment(raw_key, "prop_masks key")
+        prop_masks[safe_key] = Path(raw_val)
+
+    prop_boxes: dict[str, tuple[int, int, int, int]] = {}
+    props = list(job.get("props") or [])
+    for idx, prop in enumerate(props):
+        name = _require_safe_segment(prop.get("name"), f"props[{idx}].name")
+        if name not in prop_masks:
+            raise ValueError(f"props[{idx}].name {name!r} not found in prop_masks")
+        prop["name"] = name
+        prop_boxes[name] = compute_prop_box(
+            prop_masks[name],
+            full_w,
+            full_h,
+            prop_bbox=prop.get("prop_bbox"),
+            pad_px=int(prop["pad_px"]),
+        )
+
     if bool(job.get("prepare_only", False)):
         result = {
             "schema_version": 1,
@@ -1212,6 +1470,8 @@ def run_mlx_worker(job_path: Path, out_result_path: Path) -> dict[str, Any]:
                 "total_seconds": round(time.monotonic() - t_total_start, 3),
             },
         }
+        if prop_boxes:
+            result["prop_boxes"] = {k: list(v) for k, v in prop_boxes.items()}
         _atomic_write_text(out_result_path, json.dumps(result, indent=2) + "\n")
         return result
 
@@ -1352,10 +1612,77 @@ def run_mlx_worker(job_path: Path, out_result_path: Path) -> dict[str, Any]:
                 box_margin_px=box_margin,
             )
     final_path = out_dir / "final_composite.png"
-    _atomic_save_png(comp_img, final_path)
     comp_seconds = round(time.monotonic() - t_comp, 3)
 
-    result = {
+    prop_outputs: dict[str, dict[str, str]] = {}
+    prop_timings: dict[str, float] = {}
+    for prop in props:
+        name = str(prop["name"])
+        box = prop_boxes[name]
+        size = _require_non_bool_int(prop["size"], f"prop {name!r} size", minimum=16)
+        if size % 16 != 0:
+            raise ValueError(f"prop {name!r} size must be a multiple of 16, got {size}")
+
+        crop_in = comp_img.crop(box).resize((size, size), Image.Resampling.LANCZOS)
+        guide_blend = float(prop.get("guide_blend", 0.0))
+        if guide_blend > 0.0:
+            cel_crop = cel_img.crop(box).resize((size, size), Image.Resampling.LANCZOS)
+            crop_in = Image.blend(crop_in, cel_crop, guide_blend)
+
+        prop_in_path = out_dir / f"prop_{name}_in.png"
+        _atomic_save_png(crop_in, prop_in_path)
+
+        t_prop = time.monotonic()
+        z_prop = _get_zimage(list(prop["lora_paths"]), list(prop["lora_scales"]))
+        prop_gen = z_prop.generate_image(
+            seed=int(prop["seed"]),
+            prompt=str(prop["prompt"]),
+            image_path=prop_in_path,
+            image_strength=float(prop["image_strength"]),
+            num_inference_steps=int(prop["steps"]),
+            guidance=float(model_cfg["guidance"]),
+            width=size,
+            height=size,
+        )
+        prop_out_path = out_dir / f"prop_{name}_out.png"
+        _atomic_save_generated_image(prop_gen, prop_out_path)
+        prop_timings[name] = round(time.monotonic() - t_prop, 3)
+
+        prop_outputs[name] = {
+            "input_crop": str(prop_in_path),
+            "refined": str(prop_out_path),
+        }
+
+        dilate_px = _require_odd_int(prop["dilate_px"], f"prop {name!r} dilate_px", minimum=1)
+        box_margin = resolve_box_margin_px(
+            int(prop["pad_px"]),
+            dilate_px,
+            prop.get("box_margin_px"),
+        )
+        with Image.open(prop_out_path) as prop_raw:
+            comp_img = composite_head_opaque_interior(
+                comp_img,
+                prop_raw,
+                box,
+                prop_masks[name],
+                dilate_px=dilate_px,
+                feather_px=float(prop["feather_px"]),
+                box_margin_px=box_margin,
+            )
+
+    _atomic_save_png(comp_img, final_path)
+
+    timings: dict[str, Any] = {
+        "cel_guide_seconds": cel_seconds,
+        "pass1_seconds": pass1_seconds,
+        "actors": actor_timings,
+        "composite_seconds": comp_seconds,
+        "total_seconds": round(time.monotonic() - t_total_start, 3),
+    }
+    if props:
+        timings["props"] = prop_timings
+
+    result: dict[str, Any] = {
         "schema_version": 1,
         "prepare_only": False,
         "bake_lora": False,
@@ -1364,14 +1691,11 @@ def run_mlx_worker(job_path: Path, out_result_path: Path) -> dict[str, Any]:
         "actors": actor_outputs,
         "final_composite": str(final_path),
         "head_boxes": {k: list(v) for k, v in head_boxes.items()},
-        "timings": {
-            "cel_guide_seconds": cel_seconds,
-            "pass1_seconds": pass1_seconds,
-            "actors": actor_timings,
-            "composite_seconds": comp_seconds,
-            "total_seconds": round(time.monotonic() - t_total_start, 3),
-        },
+        "timings": timings,
     }
+    if props:
+        result["props"] = prop_outputs
+        result["prop_boxes"] = {k: list(v) for k, v in prop_boxes.items()}
     _atomic_write_text(out_result_path, json.dumps(result, indent=2) + "\n")
     return result
 
@@ -1406,7 +1730,7 @@ def resolve_mflux_python(
 
 
 def _input_and_lora_hashes(spec: PanelInkSpec) -> tuple[dict[str, Any], dict[str, Any]]:
-    inputs = {
+    inputs: dict[str, Any] = {
         "lit": {"path": str(spec.lit), "sha256": sha256_file(spec.lit)},
         "lineart": {"path": str(spec.lineart), "sha256": sha256_file(spec.lineart)},
         "masks": {
@@ -1414,6 +1738,14 @@ def _input_and_lora_hashes(spec: PanelInkSpec) -> tuple[dict[str, Any], dict[str
             for name, path in spec.masks.items()
         },
     }
+    if spec.props:
+        inputs["prop_masks"] = {
+            prop.name: {
+                "path": str(spec.prop_masks[prop.name]),
+                "sha256": sha256_file(spec.prop_masks[prop.name]),
+            }
+            for prop in spec.props
+        }
     loras: dict[str, Any] = {
         "style_lora": (
             {
@@ -1434,6 +1766,18 @@ def _input_and_lora_hashes(spec: PanelInkSpec) -> tuple[dict[str, Any], dict[str
             if actor.character_lora is not None
         },
     }
+    if spec.props:
+        prop_loras = {
+            prop.name: {
+                "path": str(prop.character_lora.path),
+                "scale": prop.character_lora.scale,
+                "sha256": sha256_file(prop.character_lora.path),
+            }
+            for prop in spec.props
+            if prop.character_lora is not None
+        }
+        if prop_loras:
+            loras["prop_loras"] = prop_loras
     return inputs, loras
 
 
@@ -1448,7 +1792,7 @@ def run_panel_pipeline(
     manifest_file: Path | None = None,
     env: Mapping[str, str] | None = None,
 ) -> dict[str, Any]:
-    """Validate spec, enforce bake_lora=False, and run prepare-only, dry-run, or full two-pass ink."""
+    """Validate spec, enforce bake_lora=False, and run prepare-only, dry-run, or multi-pass ink."""
     if prepare_only and dry_run:
         raise ValueError("Choose either prepare_only or dry_run, not both")
     resolved_spec = spec_path.expanduser().resolve()
@@ -1457,7 +1801,7 @@ def run_panel_pipeline(
     inputs_meta, loras_meta = _input_and_lora_hashes(spec)
 
     if dry_run:
-        return {
+        dry_payload: dict[str, Any] = {
             "schema_version": 1,
             "dry_run": True,
             "spec_path": str(resolved_spec),
@@ -1474,6 +1818,9 @@ def run_panel_pipeline(
             "loras": loras_meta,
             "actors": [actor.name for actor in spec.actors],
         }
+        if spec.props:
+            dry_payload["props"] = [prop.name for prop in spec.props]
+        return dry_payload
 
     if out_dir is None:
         raise ValueError("--out is required unless --dry-run is set")
@@ -1525,7 +1872,15 @@ def run_panel_pipeline(
 
     cel_guide_path = _require_output_within(worker_res.get("cel_guide"), resolved_out, "cel_guide")
     head_boxes = {k: [int(v) for v in coords] for k, coords in worker_res["head_boxes"].items()}
-    plan_payload = {
+    prop_boxes: dict[str, list[int]] | None = None
+    if spec.props:
+        raw_prop_boxes = _require_dict(worker_res.get("prop_boxes"), "worker_res.prop_boxes")
+        prop_boxes = {
+            prop.name: [int(v) for v in raw_prop_boxes[prop.name]]
+            for prop in spec.props
+        }
+
+    plan_payload: dict[str, Any] = {
         "schema_version": 1,
         "created_at": datetime.now(timezone.utc).isoformat(),
         "spec_path": str(resolved_spec),
@@ -1546,6 +1901,10 @@ def run_panel_pipeline(
         "actors": job_payload["actors"],
         "timings": worker_res.get("timings", {}),
     }
+    if prop_boxes is not None:
+        plan_payload["prop_boxes"] = prop_boxes
+        plan_payload["props"] = job_payload["props"]
+
     plan_path = resolved_out / "plan.json"
     _atomic_write_text(plan_path, json.dumps(plan_payload, indent=2) + "\n")
 
@@ -1572,7 +1931,30 @@ def run_panel_pipeline(
             "head": {"path": str(head_p), "sha256": sha256_file(head_p)},
         }
 
-    receipt = {
+    outputs_meta: dict[str, Any] = {
+        "cel_guide": {"path": str(cel_guide_path), "sha256": sha256_file(cel_guide_path)},
+        "pass1": {"path": str(pass1_path), "sha256": sha256_file(pass1_path)},
+        "actors": actor_outputs,
+        "final_composite": {"path": str(final_path), "sha256": sha256_file(final_path)},
+    }
+    if spec.props:
+        worker_props = _require_dict(worker_res.get("props"), "worker_res.props")
+        prop_outputs: dict[str, Any] = {}
+        for prop in spec.props:
+            entry = _require_dict(worker_props.get(prop.name), f"worker_res.props[{prop.name!r}]")
+            in_p = _require_output_within(
+                entry.get("input_crop"), resolved_out, f"props[{prop.name!r}].input_crop"
+            )
+            ref_p = _require_output_within(
+                entry.get("refined"), resolved_out, f"props[{prop.name!r}].refined"
+            )
+            prop_outputs[prop.name] = {
+                "input_crop": {"path": str(in_p), "sha256": sha256_file(in_p)},
+                "refined": {"path": str(ref_p), "sha256": sha256_file(ref_p)},
+            }
+        outputs_meta["props"] = prop_outputs
+
+    receipt: dict[str, Any] = {
         "schema_version": 1,
         "created_at": datetime.now(timezone.utc).isoformat(),
         "spec_path": str(resolved_spec),
@@ -1586,14 +1968,11 @@ def run_panel_pipeline(
         "inputs": inputs_meta,
         "loras": loras_meta,
         "head_boxes": head_boxes,
-        "outputs": {
-            "cel_guide": {"path": str(cel_guide_path), "sha256": sha256_file(cel_guide_path)},
-            "pass1": {"path": str(pass1_path), "sha256": sha256_file(pass1_path)},
-            "actors": actor_outputs,
-            "final_composite": {"path": str(final_path), "sha256": sha256_file(final_path)},
-        },
+        "outputs": outputs_meta,
         "timings": worker_res.get("timings", {}),
     }
+    if prop_boxes is not None:
+        receipt["prop_boxes"] = prop_boxes
     receipt_path = resolved_out / "ink_receipt.json"
     _atomic_write_text(receipt_path, json.dumps(receipt, indent=2) + "\n")
     receipt["receipt_path"] = str(receipt_path)
