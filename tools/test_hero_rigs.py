@@ -197,6 +197,8 @@ class HeroRigsValidationTests(unittest.TestCase):
         self.assertTrue(by_name["Cloak"]["hood"])
         self.assertTrue(by_name["Cloak"]["wrap_front"])
         self.assertEqual(by_name["Cloak"]["yoke_depth"], 0.19)
+        self.assertEqual(by_name["Cloak"]["shoulder_drop"], 0.095)
+        self.assertEqual(by_name["Cloak"]["fold_amplitude"], 0.008)
         self.assertIsNone(by_name["Cloak"]["clasp_rgba"])
         self.assertEqual(by_name["Collar"]["bone"], "neck01")
         self.assertEqual(by_name["Collar"]["layer"], "outerwear")
@@ -391,6 +393,15 @@ class HeroRigsValidationTests(unittest.TestCase):
             [{"name": "c", "type": "cloak", "wrap_front": True, "yoke_depth": float("nan"), "rgba": [1, 1, 1, 1]}],
             [{"name": "c", "type": "cloak", "wrap_front": True, "yoke_depth": float("inf"), "rgba": [1, 1, 1, 1]}],
             [{"name": "c", "type": "cloak", "wrap_front": True, "yoke_depth": True, "rgba": [1, 1, 1, 1]}],
+            [{"name": "c", "type": "cloak", "shoulder_drop": 0.095, "rgba": [1, 1, 1, 1]}],
+            [{"name": "c", "type": "cloak", "wrap_front": False, "shoulder_drop": 0.095, "rgba": [1, 1, 1, 1]}],
+            [{"name": "c", "type": "cloak", "wrap_front": True, "shoulder_drop": 0.0, "rgba": [1, 1, 1, 1]}],
+            [{"name": "c", "type": "cloak", "wrap_front": True, "shoulder_drop": 0.26, "rgba": [1, 1, 1, 1]}],
+            [{"name": "c", "type": "cloak", "wrap_front": True, "shoulder_drop": True, "rgba": [1, 1, 1, 1]}],
+            [{"name": "c", "type": "cloak", "wrap_front": True, "shoulder_drop": float("nan"), "rgba": [1, 1, 1, 1]}],
+            [{"name": "c", "type": "cloak", "fold_amplitude": 0.008, "rgba": [1, 1, 1, 1]}],
+            [{"name": "c", "type": "cloak", "wrap_front": True, "fold_amplitude": -0.001, "rgba": [1, 1, 1, 1]}],
+            [{"name": "c", "type": "cloak", "wrap_front": True, "fold_amplitude": 0.06, "rgba": [1, 1, 1, 1]}],
             [{"name": "c", "type": "cloak", "wrap_front": True, "clasp_rgba": [1.0, 0.5], "rgba": [1, 1, 1, 1]}],
             [{"name": "c", "type": "cloak", "wrap_front": True, "clasp_rgba": [1.5, 0.0, 0.0], "rgba": [1, 1, 1, 1]}],
             [{"name": "c", "type": "cloak", "wrap_front": True, "clasp_rgba": "gold", "rgba": [1, 1, 1, 1]}],
@@ -566,7 +577,9 @@ class HeroRigsValidationTests(unittest.TestCase):
         )
         h = spec["heroes"]["Aethelgard"]
         self.assertTrue(h["hair"]["tuck_ears"])
+        self.assertFalse(h["hair"]["sweep_back"])
         self.assertFalse(spec["heroes"]["BareHair"]["hair"]["tuck_ears"])
+        self.assertFalse(spec["heroes"]["BareHair"]["hair"]["sweep_back"])
 
         by_name = {a["name"]: a for a in h["attachments"]}
         self.assertTrue(by_name["BlackHat"]["smooth_shading"])
@@ -602,6 +615,7 @@ class HeroRigsValidationTests(unittest.TestCase):
         self.assertEqual(harness["strap_side"], "R")
         self.assertTrue(harness["waist_belt"])
         self.assertEqual(harness["pouch_side"], "R")
+        self.assertEqual(harness["chest_depth_ratio"], 0.72)
         self.assertEqual(harness["buckle_rgba"], [0.72, 0.50, 0.14, 1.0])
 
         bodice = by_name["CoinTrim"]
@@ -630,6 +644,14 @@ class HeroRigsValidationTests(unittest.TestCase):
                     _minimal_spec(
                         Ru=_minimal_hero(
                             hair={"asset": "bob01", "rgba": [0.1, 0.1, 0.1, 1.0], "tuck_ears": bad_tuck}
+                        )
+                    )
+                )
+            with self.assertRaises(ValueError):
+                hero_rigs.validate_hero_spec(
+                    _minimal_spec(
+                        Ru=_minimal_hero(
+                            hair={"asset": "short02", "rgba": [0.1, 0.1, 0.1, 1.0], "sweep_back": bad_tuck}
                         )
                     )
                 )
@@ -664,6 +686,10 @@ class HeroRigsValidationTests(unittest.TestCase):
             {"name": "h", "type": "harness", "rgba": [0.2, 0.1, 0.1], "chest_radius": 0.09},
             {"name": "h", "type": "harness", "rgba": [0.2, 0.1, 0.1], "chest_radius": float("inf")},
             {"name": "h", "type": "harness", "rgba": [0.2, 0.1, 0.1], "chest_radius": True},
+            {"name": "h", "type": "harness", "rgba": [0.2, 0.1, 0.1], "chest_depth_ratio": 0.40},
+            {"name": "h", "type": "harness", "rgba": [0.2, 0.1, 0.1], "chest_depth_ratio": 1.21},
+            {"name": "h", "type": "harness", "rgba": [0.2, 0.1, 0.1], "chest_depth_ratio": True},
+            {"name": "h", "type": "harness", "rgba": [0.2, 0.1, 0.1], "chest_depth_ratio": float("nan")},
             {"name": "h", "type": "harness", "rgba": [0.2, 0.1, 0.1], "waist_radius": 0.31},
             {"name": "h", "type": "harness", "rgba": [0.2, 0.1, 0.1], "strap_width": 0.01},
             {"name": "h", "type": "harness", "rgba": [0.2, 0.1, 0.1], "belt_width": 0.11},
@@ -1854,6 +1880,54 @@ class HeroRigsLookupAndHelperTests(unittest.TestCase):
         with self.assertRaises(ValueError):
             hero_rigs._tuck_hair_behind_ears(hair_obj, no_head_rig)
 
+    def test_sweep_hair_off_forehead_pure_logic_and_dispatch(self):
+        class FakeVec:
+            def __init__(self, x, y, z):
+                self.x = x
+                self.y = y
+                self.z = z
+
+        updated = []
+
+        class FakeHairData:
+            def __init__(self, verts):
+                self.vertices = verts
+
+            def update(self):
+                updated.append(True)
+
+        head_local = (0.0, -0.04, 1.50)
+        v_bangs = SimpleNamespace(co=FakeVec(0.01, -0.13, 1.55))
+        v_side_bangs = SimpleNamespace(co=FakeVec(-0.07, -0.12, 1.56))
+        v_back_hair = SimpleNamespace(co=FakeVec(0.0, 0.05, 1.55))
+        v_side_ear = SimpleNamespace(co=FakeVec(0.11, -0.06, 1.53))
+        hair_obj = SimpleNamespace(
+            data=FakeHairData([v_bangs, v_side_bangs, v_back_hair, v_side_ear])
+        )
+        rig = SimpleNamespace(
+            name="FakeRig",
+            data=SimpleNamespace(bones={"head": SimpleNamespace(head_local=head_local)}),
+        )
+
+        moved = hero_rigs._sweep_hair_off_forehead(hair_obj, rig)
+        self.assertEqual(moved, 2)
+        self.assertEqual(len(updated), 1)
+        self.assertGreater(v_bangs.co.y, -0.13)
+        self.assertGreater(v_bangs.co.z, 1.55)
+        self.assertGreater(v_side_bangs.co.y, -0.12)
+        self.assertGreater(v_side_bangs.co.z, 1.56)
+        self.assertAlmostEqual(v_back_hair.co.y, 0.05, places=6)
+        self.assertAlmostEqual(v_back_hair.co.z, 1.55, places=6)
+        self.assertAlmostEqual(v_side_ear.co.y, -0.06, places=6)
+        self.assertAlmostEqual(v_side_ear.co.z, 1.53, places=6)
+
+        no_head_rig = SimpleNamespace(
+            name="NoHeadRig",
+            data=SimpleNamespace(bones={"spine01": SimpleNamespace(head_local=(0.0, 0.0, 1.0))}),
+        )
+        with self.assertRaises(ValueError):
+            hero_rigs._sweep_hair_off_forehead(hair_obj, no_head_rig)
+
     @unittest.skipUnless(_HAS_BPY, "requires Blender bpy")
     def test_append_blend_attachment_smooth_shading_real_bpy(self):
         bpy = _REAL_BPY
@@ -2037,6 +2111,20 @@ class HeroRigsLookupAndHelperTests(unittest.TestCase):
                 min(v.co.z for v in plain_scarf.data.vertices) - 0.35,
             )
             self.assertEqual(trimmed_scarf.parent_bone, "neck01")
+            # Draped collarbone wrap: front (-Y) dips lower than nape (+Y), ribbon taller than radial thickness
+            front_ring_z = sum(
+                v.co.z for v in plain_scarf.data.vertices if v.co.y < -0.08
+            ) / max(1, sum(1 for v in plain_scarf.data.vertices if v.co.y < -0.08))
+            nape_ring_z = sum(
+                v.co.z for v in plain_scarf.data.vertices if v.co.y > 0.06
+            ) / max(1, sum(1 for v in plain_scarf.data.vertices if v.co.y > 0.06))
+            self.assertLess(front_ring_z, nape_ring_z - 0.035)
+            side_ring_verts = [v.co for v in plain_scarf.data.vertices if v.co.x > 0.09 and abs(v.co.y) < 0.03]
+            self.assertTrue(side_ring_verts)
+            self.assertGreater(
+                max(c.z for c in side_ring_verts) - min(c.z for c in side_ring_verts),
+                (max(c.x for c in side_ring_verts) - min(c.x for c in side_ring_verts)) * 1.3,
+            )
 
             bangles = hero_rigs._build_cuffs_mesh(
                 "Hero_RuBangles", rig, by_name["RuBangles"], col
@@ -2757,5 +2845,174 @@ class HeroRigsLookupAndHelperTests(unittest.TestCase):
                     self.assertAlmostEqual(factor_sock.default_value, 1.0, places=4)
                     b_sock = next(s for s in mix_node.inputs if s.identifier == "B_Color")
                     self.assertEqual([round(c, 4) for c in b_sock.default_value], tunic_tint)
+
+                    # Sloping deltoid curve on wrap_front cloak (no flat horizontal shoulder pad)
+                    neck_z = hero_rigs._bone_world_head(
+                        bpy.data.objects["MPFB_MantleHero"], "neck01"
+                    ).z
+                    cloak_world = [
+                        cloak.matrix_world @ v.co for v in cloak.data.vertices
+                    ]
+                    outer_side_top_z = max(
+                        p.z for p in cloak_world if abs(p.x) > 0.25 and abs(p.y) < 0.08
+                    )
+                    inner_collar_top_z = max(
+                        p.z for p in cloak_world if abs(p.x) < 0.14
+                    )
+                    self.assertLess(
+                        outer_side_top_z,
+                        inner_collar_top_z - 0.035,
+                        f"gender={gender} outer shoulder ({outer_side_top_z:.3f}) should slope well below collar ({inner_collar_top_z:.3f})",
+                    )
+                    self.assertLess(outer_side_top_z, neck_z)
+                finally:
+                    bpy.ops.wm.read_factory_settings(use_empty=True)
+
+    @unittest.skipUnless(
+        _HAS_BPY and (hero_rigs.DEFAULT_MPFB_ASSETS_ROOT / "data").is_dir(),
+        "requires Blender bpy and local MPFB2 assets",
+    )
+    def test_real_mpfb2_harness_depth_ratio_scarf_clearance_and_sweep_back(self):
+        bpy = _REAL_BPY
+        from mathutils import Vector
+        from mathutils.bvhtree import BVHTree
+
+        def build_world_eval_bvh(mesh_obj):
+            deps = bpy.context.evaluated_depsgraph_get()
+            eval_obj = mesh_obj.evaluated_get(deps)
+            eval_mesh = eval_obj.to_mesh()
+            try:
+                mw = mesh_obj.matrix_world
+                verts = [mw @ v.co for v in eval_mesh.vertices]
+                polys = [list(p.vertices) for p in eval_mesh.polygons]
+                return BVHTree.FromPolygons(verts, polys), verts
+            finally:
+                eval_obj.to_mesh_clear()
+
+        def measure_clearance(mesh_obj, target_bvh):
+            mesh_bvh, m_verts = build_world_eval_bvh(mesh_obj)
+            overlaps = len(target_bvh.overlap(mesh_bvh))
+            dirs = (
+                Vector((1.0, 0.0, 0.0)),
+                Vector((-1.0, 0.0, 0.0)),
+                Vector((0.0, 1.0, 0.0)),
+                Vector((0.0, -1.0, 0.0)),
+                Vector((0.0, 0.0, 1.0)),
+                Vector((0.0, 0.0, -1.0)),
+            )
+            inside = 0
+            for pt in m_verts:
+                votes = 0
+                for d in dirs:
+                    hits = 0
+                    origin = pt + d * 1e-5
+                    for _ in range(32):
+                        loc, _norm, _idx, _dist = target_bvh.ray_cast(origin, d)
+                        if loc is None:
+                            break
+                        hits += 1
+                        origin = loc + d * 1e-5
+                    if hits % 2 == 1:
+                        votes += 1
+                if votes >= 4:
+                    inside += 1
+            return inside, overlaps
+
+        with TemporaryDirectory() as tmp:
+            for gender in (0.0, 1.0):
+                out_dir = Path(tmp) / f"g_{gender}"
+                spec = hero_rigs.validate_hero_spec(
+                    _minimal_spec(
+                        PolishHero=_minimal_hero(
+                            height_meters=1.72,
+                            macro={"gender": gender},
+                            hair={
+                                "asset": "short02",
+                                "rgba": [0.16, 0.11, 0.08, 1.0],
+                                "sweep_back": True,
+                            },
+                            attachments=[
+                                {
+                                    "name": "StrapDefault",
+                                    "type": "harness",
+                                    "waist_belt": False,
+                                    "rgba": [0.22, 0.12, 0.06],
+                                },
+                                {
+                                    "name": "StrapCircular",
+                                    "type": "harness",
+                                    "waist_belt": False,
+                                    "chest_depth_ratio": 1.10,
+                                    "rgba": [0.22, 0.12, 0.06],
+                                },
+                                {
+                                    "name": "DrapedScarf",
+                                    "type": "scarf",
+                                    "rgba": [0.48, 0.06, 0.07, 1.0],
+                                    "trim_rgba": [0.85, 0.65, 0.15],
+                                    "tail_length": 0.45,
+                                },
+                            ],
+                        )
+                    )
+                )["heroes"]["PolishHero"]
+                try:
+                    sweep_counts = []
+                    orig_sweep = hero_rigs._sweep_hair_off_forehead
+
+                    def spy_sweep(hair_obj, rig):
+                        count = orig_sweep(hair_obj, rig)
+                        sweep_counts.append(count)
+                        return count
+
+                    with patch.object(
+                        hero_rigs, "_sweep_hair_off_forehead", side_effect=spy_sweep
+                    ):
+                        hero_rigs.build_hero_blend("PolishHero", spec, out_dir)
+
+                    self.assertEqual(len(sweep_counts), 1)
+                    self.assertGreater(sweep_counts[0], 0)
+
+                    body = bpy.data.objects["MPFB_PolishHero_body"]
+                    body_bvh, _ = build_world_eval_bvh(body)
+
+                    for att_name in ("PolishHero_StrapDefault", "PolishHero_DrapedScarf"):
+                        obj = bpy.data.objects[att_name]
+                        inside, overlaps = measure_clearance(obj, body_bvh)
+                        self.assertEqual(inside, 0, f"gender={gender} {att_name} inside={inside}")
+                        self.assertEqual(overlaps, 0, f"gender={gender} {att_name} overlaps={overlaps}")
+
+                    strap_ell = bpy.data.objects["PolishHero_StrapDefault"]
+                    strap_circ = bpy.data.objects["PolishHero_StrapCircular"]
+                    ell_world = [strap_ell.matrix_world @ v.co for v in strap_ell.data.vertices]
+                    circ_world = [strap_circ.matrix_world @ v.co for v in strap_circ.data.vertices]
+                    ell_x = max(p.x for p in ell_world) - min(p.x for p in ell_world)
+                    ell_y = max(p.y for p in ell_world) - min(p.y for p in ell_world)
+                    circ_y = max(p.y for p in circ_world) - min(p.y for p in circ_world)
+                    self.assertLess(ell_y, ell_x)
+                    self.assertLess(ell_y, circ_y - 0.08)
+
+                    # Edge-stretch bound after sweep_back compared against unswept hair asset
+                    hair = bpy.data.objects["MPFB_PolishHero_body.short02"]
+                    swept_edges = [
+                        (hair.data.vertices[e.vertices[0]].co - hair.data.vertices[e.vertices[1]].co).length
+                        for e in hair.data.edges
+                    ]
+                    bpy.ops.wm.read_factory_settings(use_empty=True)
+                    unswept_spec = dict(spec, hair=dict(spec["hair"], sweep_back=False), attachments=[])
+                    hero_rigs.build_hero_blend("PolishHeroUnswept", unswept_spec, out_dir / "unswept")
+                    unswept_hair = bpy.data.objects["MPFB_PolishHeroUnswept_body.short02"]
+                    orig_edges = [
+                        (
+                            unswept_hair.data.vertices[e.vertices[0]].co
+                            - unswept_hair.data.vertices[e.vertices[1]].co
+                        ).length
+                        for e in unswept_hair.data.edges
+                    ]
+                    max_ratio = max(
+                        (a / b if b > 1e-8 else 1.0)
+                        for a, b in zip(swept_edges, orig_edges)
+                    )
+                    self.assertLess(max_ratio, 2.2)
                 finally:
                     bpy.ops.wm.read_factory_settings(use_empty=True)

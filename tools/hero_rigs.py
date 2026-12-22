@@ -460,16 +460,42 @@ def _validate_attachment(raw: Any, label: str) -> dict[str, Any]:
             raise ValueError(f"{label}.wrap_front must be a boolean")
         raw_yoke_depth = data.get("yoke_depth")
         raw_clasp_rgba = data.get("clasp_rgba")
+        raw_shoulder_drop = data.get("shoulder_drop")
+        raw_fold_amplitude = data.get("fold_amplitude")
         if not wrap_front:
             if raw_yoke_depth is not None:
                 raise ValueError(f"{label}.yoke_depth requires wrap_front=True")
             if raw_clasp_rgba is not None:
                 raise ValueError(f"{label}.clasp_rgba requires wrap_front=True")
+            if raw_shoulder_drop is not None:
+                raise ValueError(f"{label}.shoulder_drop requires wrap_front=True")
+            if raw_fold_amplitude is not None:
+                raise ValueError(f"{label}.fold_amplitude requires wrap_front=True")
         yoke_depth = (
             0.19
             if raw_yoke_depth is None
             else _require_finite_number(
                 raw_yoke_depth, f"{label}.yoke_depth", minimum=0.08, maximum=0.35
+            )
+        )
+        shoulder_drop = (
+            0.095
+            if raw_shoulder_drop is None
+            else _require_finite_number(
+                raw_shoulder_drop,
+                f"{label}.shoulder_drop",
+                exclusive_min=0.0,
+                maximum=0.25,
+            )
+        )
+        fold_amplitude = (
+            0.008
+            if raw_fold_amplitude is None
+            else _require_finite_number(
+                raw_fold_amplitude,
+                f"{label}.fold_amplitude",
+                minimum=0.0,
+                maximum=0.05,
             )
         )
         clasp_rgba = (
@@ -497,6 +523,8 @@ def _validate_attachment(raw: Any, label: str) -> dict[str, Any]:
             "hood": hood,
             "wrap_front": wrap_front,
             "yoke_depth": yoke_depth,
+            "shoulder_drop": shoulder_drop,
+            "fold_amplitude": fold_amplitude,
             "clasp_rgba": clasp_rgba,
             "rgba": _validate_rgba(data.get("rgba"), f"{label}.rgba"),
         }
@@ -689,6 +717,12 @@ def _validate_attachment(raw: Any, label: str) -> dict[str, Any]:
                 f"{label}.chest_radius",
                 minimum=0.10,
                 maximum=0.30,
+            ),
+            "chest_depth_ratio": _require_finite_number(
+                data.get("chest_depth_ratio", 0.72),
+                f"{label}.chest_depth_ratio",
+                exclusive_min=0.40,
+                maximum=1.20,
             ),
             "waist_radius": _require_finite_number(
                 data.get("waist_radius", 0.155),
@@ -960,6 +994,10 @@ def _validate_hero(actor: str, raw: Any) -> dict[str, Any]:
         if not isinstance(tuck_ears, bool):
             raise ValueError(f"{label}.hair.tuck_ears must be a boolean")
         hair["tuck_ears"] = tuck_ears
+        sweep_back = data["hair"].get("sweep_back", False)
+        if not isinstance(sweep_back, bool):
+            raise ValueError(f"{label}.hair.sweep_back must be a boolean")
+        hair["sweep_back"] = sweep_back
 
     clothes: list[dict[str, Any]] = []
     if data.get("clothes") is not None:
@@ -1835,19 +1873,24 @@ def _build_cloak_mesh(
                 face.material_index = 1
             cloth_faces.append(face)
 
-    shoulder_cap = max(arm_span * 0.5 + 0.145 * z_scale, 0.330 * z_scale)
+    shoulder_drop = float(spec.get("shoulder_drop", 0.095))
+    fold_amplitude = float(spec.get("fold_amplitude", 0.008))
+    neck_r = 0.104 * z_scale
+    shoulder_cap = max(arm_span * 0.5 + 0.195 * z_scale, 0.382 * z_scale)
+    sd_eff = min(shoulder_drop, yoke_depth)
+    rem_drop = max(0.0, yoke_depth - sd_eff)
     n_yu = 44
-    n_yv = 12
+    n_yv = 14
     yoke_grid: list[list[Any]] = []
     for j in range(n_yv + 1):
         v = j / n_yv
-        if v <= 0.45:
-            s = v / 0.45
-            rx = 0.095 * z_scale + (shoulder_cap - 0.095 * z_scale) * math.sin(s * math.pi * 0.5)
-        else:
-            rx = shoulder_cap + 0.015 * z_scale * ((v - 0.45) / 0.55)
-        z_frac = 0.25 * v + 0.75 * (v ** 1.85)
-        dz_base = z_frac * yoke_depth
+        # Smooth anatomical deltoid curve from neck_r at top_z down to shoulder_cap.
+        r_t = 1.0 - (1.0 - v) ** 1.65
+        rx = neck_r + (shoulder_cap - neck_r) * r_t
+        dz_base = (
+            sd_eff * (0.35 * v + 0.65 * _smoothstep(0.0, 0.72, v))
+            + rem_drop * (v ** 2.1)
+        )
 
         row = []
         for i in range(n_yu):
@@ -1856,15 +1899,12 @@ def _build_cloak_mesh(
             sin_t = math.sin(theta)
             front_w = max(0.0, -sin_t)
             back_w = max(0.0, sin_t)
-            side_w = abs(cos_t)
 
-            front_lift = 0.40 * yoke_depth * (v ** 1.15) * (front_w ** 1.8)
-            side_lift = max(0.22 * yoke_depth, yoke_depth - 0.155 * z_scale) * (v ** 1.15) * (side_w ** 2.0)
-            dz = max(0.0, dz_base - front_lift - side_lift)
+            front_lift = 0.18 * yoke_depth * (v ** 1.3) * (front_w ** 1.8)
+            dz = max(0.0, dz_base - front_lift)
 
-            top_dip = -0.018 * z_scale * (front_w ** 1.6) * (1.0 - v)
-            shoulder_arch = 0.010 * math.sin(math.pi * min(1.0, v / 0.55)) * (side_w ** 1.5)
-            z = top_z - dz + top_dip + shoulder_arch
+            top_dip = -0.016 * z_scale * (front_w ** 1.6) * (1.0 - v)
+            z = top_z - dz + top_dip
             if collar_height > 0.0 and v < 0.35:
                 z += collar_height * 0.25 * (1.0 - v / 0.35) * back_w
 
@@ -1872,7 +1912,7 @@ def _build_cloak_mesh(
             ry_front = (0.105 + 0.62 * (dz_drop / z_scale)) * z_scale
             ry_back = (0.075 + 0.36 * min(dz_drop / z_scale, 0.22)) * z_scale
 
-            pleat = 0.008 * (v ** 1.15) * math.sin(7.0 * theta)
+            pleat = fold_amplitude * (v ** 1.15) * math.sin(7.0 * theta)
             blend_fb = 0.5 * (1.0 - sin_t)
             ry_eff = ry_back * (1.0 - blend_fb) + ry_front * blend_fb
 
@@ -2112,6 +2152,42 @@ def _tuck_hair_behind_ears(hair_obj: Any, rig: Any) -> int:
     return moved
 
 
+def _sweep_hair_off_forehead(hair_obj: Any, rig: Any) -> int:
+    """Sweep forward-hanging forehead bang vertices back and up off the brow."""
+    head_bone = _resolve_rig_bone(rig, "head")
+    head_local = rig.data.bones[head_bone].head_local
+    hx, hy, hz = float(head_local[0]), float(head_local[1]), float(head_local[2])
+
+    data = getattr(hair_obj, "data", None)
+    verts = getattr(data, "vertices", None)
+    if verts is None:
+        return 0
+
+    moved = 0
+    for v in verts:
+        rx = v.co.x - hx
+        ry = v.co.y - hy
+        rz = v.co.z - hz
+        ax = abs(rx)
+        if not (ax < 0.098 and -0.165 < ry < -0.022 and -0.010 < rz < 0.148):
+            continue
+        wx = 1.0 - _smoothstep(0.048, 0.098, ax)
+        wy = _smoothstep(-0.165, -0.105, ry) * (1.0 - _smoothstep(-0.075, -0.022, ry))
+        wz = _smoothstep(-0.010, 0.036, rz) * (1.0 - _smoothstep(0.112, 0.148, rz))
+        w = wx * wy * wz
+        if w <= 0.0:
+            continue
+        # Lift strongly off the brow first, then curve back along the upper forehead slope.
+        back_amt = 0.008 + 0.020 * _smoothstep(0.065, 0.120, rz)
+        v.co.y += back_amt * w
+        v.co.z += 0.034 * w
+        moved += 1
+
+    if hasattr(data, "update"):
+        data.update()
+    return moved
+
+
 def _add_tube_bmesh(
     bm: Any,
     points: Sequence[Any],
@@ -2237,19 +2313,39 @@ def _build_scarf_mesh(
     n_major = 36
     n_minor = 16
 
-    center = Vector((neck_pos.x, neck_pos.y - 0.004, neck_pos.z + 0.022))
+    center = Vector((neck_pos.x, neck_pos.y - 0.004, neck_pos.z + 0.016))
+    drape_amp = 0.038
     bm = bmesh.new()
     rings: list[list[Any]] = []
     for i in range(n_major):
         u = (2.0 * math.pi * i) / n_major
-        dir_xy = Vector((math.cos(u) * 1.08, math.sin(u) * 0.94, 0.0))
-        fold_z = 0.005 * math.sin(2.0 * u + 0.4)
-        ring_center = center + dir_xy * major_r + Vector((0.0, 0.0, fold_z))
-        radial = Vector((math.cos(u), math.sin(u), 0.0))
+        cos_u = math.cos(u)
+        sin_u = math.sin(u)
+        front_w = max(0.0, -sin_u)
+        ripple_r = 0.003 * math.sin(5.0 * u + 0.7) + 0.0018 * math.cos(8.0 * u)
+        dir_xy = Vector((cos_u * 1.14, sin_u * 0.96, 0.0))
+        # Sinusoidal collarbone drape: dips lower in front (-Y), lifts over trapezius sides, rests higher at nape (+Y).
+        fold_z = (
+            drape_amp * sin_u
+            + 0.024 * (cos_u * cos_u)
+            + 0.0035 * math.sin(3.0 * u + 0.4)
+        )
+        ring_center = (
+            center
+            + dir_xy * (major_r + ripple_r)
+            + Vector((0.0, -0.015 * front_w, fold_z))
+        )
+        radial = Vector((cos_u, sin_u, 0.0))
         ring: list[Any] = []
         for j in range(n_minor):
             v = (2.0 * math.pi * j) / n_minor
-            local = radial * (math.cos(v) * minor_r) + Vector((0.0, 0.0, math.sin(v) * minor_r * 1.15))
+            # Flatter, taller ribbon-like cloth cross-section rather than a rigid round torus.
+            r_flat = minor_r * 0.70
+            z_tall = minor_r * 1.24
+            cloth_pinch = 1.0 - 0.12 * (math.sin(v) ** 2)
+            local = radial * (math.cos(v) * r_flat * cloth_pinch) + Vector(
+                (0.0, 0.0, math.sin(v) * z_tall)
+            )
             ring.append(bm.verts.new(ring_center + local))
         rings.append(ring)
 
@@ -2270,7 +2366,8 @@ def _build_scarf_mesh(
         thick = 0.005
         start_x = center.x + major_r * 0.45
         start_y = center.y + major_r * 0.85
-        start_z = center.z
+        u_sash = math.atan2(0.85, 0.45)
+        start_z = center.z + drape_amp * math.sin(u_sash)
 
         front_grid: list[list[Any]] = []
         back_grid: list[list[Any]] = []
@@ -2281,15 +2378,17 @@ def _build_scarf_mesh(
                 start_y
                 + 0.075 * _smoothstep(0.0, 0.25, v)
                 + 0.012 * math.sin(2.5 * math.pi * v)
+                + 0.004 * math.sin(5.0 * math.pi * v)
             )
-            x_j = start_x + 0.018 * v + 0.008 * math.sin(2.0 * math.pi * v)
+            x_j = start_x + 0.018 * v + 0.009 * math.sin(2.2 * math.pi * v)
             w_j = half_w * (1.0 + 0.22 * v)
             f_row: list[Any] = []
             b_row: list[Any] = []
             for i in range(n_u + 1):
                 u = -1.0 + 2.0 * (i / n_u)
                 x = x_j + u * w_j
-                y_mid = y_j - 0.004 * (1.0 - u * u)
+                fold_ripple = 0.003 * math.sin(3.5 * math.pi * v + 1.6 * u) * v
+                y_mid = y_j - 0.004 * (1.0 - u * u) + fold_ripple
                 f_row.append(bm.verts.new(Vector((x, y_mid - thick * 0.5, z_j))))
                 b_row.append(bm.verts.new(Vector((x, y_mid + thick * 0.5, z_j))))
             front_grid.append(f_row)
@@ -2920,15 +3019,18 @@ def _build_harness_mesh(
         if clav_bone in rig.data.bones:
             clav_tail = _bone_world_tail(rig, clav_bone)
             x_sh = clav_tail.x
+            y_sh = clav_tail.y
             z_sh = clav_tail.z + 0.075
         else:
             x_sh = chest_pos.x + s_sign * chest_r * 0.60
+            y_sh = torso_cy + 0.015
             z_sh = chest_top.z
 
         x_hip = waist_pos.x - s_sign * (rx_outer + 0.006)
         z_hip = waist_z
-        ry_front = chest_r * 1.06
-        ry_back = chest_r * 1.10
+        chest_depth_ratio = float(spec.get("chest_depth_ratio", 0.72))
+        chest_cy = waist_pos.y - 0.024
+        ry_chest = chest_r * chest_depth_ratio * 1.10
         n_loop = 48
 
         loop_pts: list[Any] = []
@@ -2936,9 +3038,11 @@ def _build_harness_mesh(
             theta = (2.0 * math.pi * k) / n_loop
             u = 0.5 * (1.0 - math.cos(theta))
             sin_t = math.sin(theta)
-            ry = 0.5 * (ry_front + ry_back) + 0.5 * (ry_front - ry_back) * sin_t
+            shaped_sin = math.copysign(abs(sin_t) ** 0.76, sin_t)
+            y_mid = y_sh + (torso_cy - y_sh) * u
+            y_center = y_mid + (chest_cy - 0.5 * (y_sh + torso_cy)) * (sin_t * sin_t)
             x = x_sh + (x_hip - x_sh) * u
-            y = torso_cy - ry * sin_t
+            y = y_center - ry_chest * shaped_sin
             z = z_sh + (z_hip - z_sh) * u
             loop_pts.append(Vector((x, y, z)))
 
@@ -3974,6 +4078,8 @@ def build_hero_blend(
         hair_obj = _attach_part("hair", "Hair", hero_spec["hair"], suffix="hair", target_col=base_col)
         if hero_spec["hair"].get("tuck_ears"):
             _tuck_hair_behind_ears(hair_obj, rig)
+        if hero_spec["hair"].get("sweep_back"):
+            _sweep_hair_off_forehead(hair_obj, rig)
 
     for idx, c_spec in enumerate(hero_spec["clothes"]):
         _attach_part(
