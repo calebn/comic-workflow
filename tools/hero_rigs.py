@@ -7,9 +7,11 @@ import json
 import math
 import os
 from pathlib import Path
+import re
 import sys
 import tempfile
 from typing import Any, Callable, Iterable, Mapping, Sequence
+import warnings
 
 STUDIO = Path(__file__).resolve().parents[1]
 DEFAULT_MPFB_ASSETS_ROOT = Path.home() / ".cache/comic-workflow/mpfb-assets"
@@ -18,8 +20,10 @@ DEFAULT_MPFB_USER_DIR = Path.home() / ".cache/comic-workflow/mpfb-user"
 _INCHES_TO_METERS = 0.0254
 _ALLOWED_LAYERS = ("base_body", "underlayer", "outerwear", "headgear", "props")
 _ATTACHMENT_TYPES = frozenset(
-    {"blend", "cloak", "collar", "tail", "scarf", "hat", "coat_skirt"}
+    {"blend", "cloak", "collar", "tail", "scarf", "hat", "coat_skirt", "earrings"}
 )
+_EARRING_SHAPES = frozenset({"coin", "teardrop"})
+_BLENDER_SUFFIX_RE = re.compile(r"\.\d{3,}$")
 _RACE_KEYS = frozenset({"asian", "caucasian", "african"})
 _ALLOWED_MACRO_KEYS = frozenset(
     {
@@ -114,6 +118,23 @@ def _validate_rgba(value: Any, label: str) -> list[float]:
     ]
 
 
+def _validate_color_rgba(value: Any, label: str) -> list[float]:
+    """Validate a 3- or 4-element linear RGB(A) color and normalize to [r, g, b, a]."""
+    if (
+        isinstance(value, (str, bytes))
+        or not isinstance(value, Sequence)
+        or len(value) not in (3, 4)
+    ):
+        raise ValueError(f"{label} must be a 3- or 4-element [r, g, b(, a)] list")
+    channels = [
+        _require_finite_number(channel, f"{label}[{idx}]", minimum=0.0, maximum=1.0)
+        for idx, channel in enumerate(value)
+    ]
+    if len(channels) == 3:
+        channels.append(1.0)
+    return channels
+
+
 def _validate_vec3(value: Any, label: str) -> list[float]:
     if isinstance(value, (str, bytes)) or not isinstance(value, Sequence) or len(value) != 3:
         raise ValueError(f"{label} must be a 3-element [x, y, z] list")
@@ -176,7 +197,7 @@ def _default_attachment_layer(att_type: str) -> str:
         return "base_body"
     if att_type == "hat":
         return "headgear"
-    if att_type == "blend":
+    if att_type in {"blend", "earrings"}:
         return "props"
     return "outerwear"
 
@@ -262,6 +283,49 @@ def _validate_attachment(raw: Any, label: str) -> dict[str, Any]:
             raise ValueError(f"{label}.scale must be a positive number or 3-element vector")
 
         rgba = _validate_rgba(data["rgba"], f"{label}.rgba") if data.get("rgba") is not None else None
+        raw_overrides = data.get("material_overrides")
+        if rgba is not None and raw_overrides is not None:
+            raise ValueError(
+                f"{label}: specify either rgba or material_overrides, not both"
+            )
+        material_overrides: dict[str, dict[str, Any]] | None = None
+        if raw_overrides is not None:
+            ov_dict = _require_dict(raw_overrides, f"{label}.material_overrides")
+            material_overrides = {}
+            seen_folded: set[str] = set()
+            for mat_key, mat_val in ov_dict.items():
+                if not isinstance(mat_key, str) or not mat_key.strip() or "\x00" in mat_key:
+                    raise ValueError(
+                        f"{label}.material_overrides keys must be non-empty strings"
+                    )
+                clean_key = mat_key.strip()
+                folded_key = clean_key.casefold()
+                if folded_key in seen_folded:
+                    raise ValueError(
+                        f"{label}.material_overrides has duplicate key: {clean_key!r}"
+                    )
+                seen_folded.add(folded_key)
+                ov_label = f"{label}.material_overrides[{clean_key!r}]"
+                ov_entry_raw = _require_dict(mat_val, ov_label)
+                ov_entry: dict[str, Any] = {
+                    "rgba": _validate_color_rgba(ov_entry_raw.get("rgba"), f"{ov_label}.rgba")
+                }
+                if ov_entry_raw.get("metallic") is not None:
+                    ov_entry["metallic"] = _require_finite_number(
+                        ov_entry_raw["metallic"],
+                        f"{ov_label}.metallic",
+                        minimum=0.0,
+                        maximum=1.0,
+                    )
+                if ov_entry_raw.get("roughness") is not None:
+                    ov_entry["roughness"] = _require_finite_number(
+                        ov_entry_raw["roughness"],
+                        f"{ov_label}.roughness",
+                        minimum=0.0,
+                        maximum=1.0,
+                    )
+                material_overrides[clean_key] = ov_entry
+
         out: dict[str, Any] = {
             "name": name,
             "type": "blend",
@@ -279,7 +343,93 @@ def _validate_attachment(raw: Any, label: str) -> dict[str, Any]:
             out["objects"] = clean_objects
         if rgba is not None:
             out["rgba"] = rgba
+        if material_overrides is not None:
+            out["material_overrides"] = material_overrides
         return out
+
+    if att_type == "earrings":
+        bone = _require_safe_segment(data.get("bone", "head"), f"{label}.bone")
+        mirror = data.get("mirror", True)
+        if not isinstance(mirror, bool):
+            raise ValueError(f"{label}.mirror must be a boolean")
+        raw_drops = data.get("drops")
+        if (
+            isinstance(raw_drops, (str, bytes))
+            or not isinstance(raw_drops, Sequence)
+            or not raw_drops
+        ):
+            raise ValueError(f"{label}.drops must be a non-empty list of drop definitions")
+        drops: list[dict[str, Any]] = []
+        for idx, d_raw in enumerate(raw_drops):
+            d_label = f"{label}.drops[{idx}]"
+            d_data = _require_dict(d_raw, d_label)
+            offset = _validate_vec3(d_data.get("offset"), f"{d_label}.offset")
+            radius = _require_finite_number(
+                d_data.get("radius"),
+                f"{d_label}.radius",
+                exclusive_min=0.001,
+                maximum=0.05,
+            )
+            raw_thickness = d_data.get("thickness")
+            if raw_thickness is None:
+                thickness = min(0.02, max(0.0006, radius * 0.35))
+            else:
+                thickness = _require_finite_number(
+                    raw_thickness,
+                    f"{d_label}.thickness",
+                    exclusive_min=0.0005,
+                    maximum=0.02,
+                )
+            shape = d_data.get("shape")
+            if not isinstance(shape, str) or shape not in _EARRING_SHAPES:
+                raise ValueError(
+                    f"{d_label}.shape must be one of {sorted(_EARRING_SHAPES)}, got {shape!r}"
+                )
+            rgba = _validate_color_rgba(d_data.get("rgba"), f"{d_label}.rgba")
+            raw_metallic = d_data.get("metallic")
+            metallic = (
+                0.22
+                if raw_metallic is None
+                else _require_finite_number(
+                    raw_metallic, f"{d_label}.metallic", minimum=0.0, maximum=1.0
+                )
+            )
+            roughness = _validate_roughness(d_data, d_label, 0.32)
+            raw_hook_length = d_data.get("hook_length")
+            hook_length = (
+                0.008
+                if raw_hook_length is None
+                else _require_finite_number(
+                    raw_hook_length, f"{d_label}.hook_length", minimum=0.0, maximum=0.04
+                )
+            )
+            raw_hook_rgba = d_data.get("hook_rgba")
+            hook_rgba = (
+                [0.92, 0.68, 0.16, 1.0]
+                if raw_hook_rgba is None
+                else _validate_color_rgba(raw_hook_rgba, f"{d_label}.hook_rgba")
+            )
+            drops.append(
+                {
+                    "offset": offset,
+                    "radius": radius,
+                    "thickness": thickness,
+                    "shape": shape,
+                    "rgba": rgba,
+                    "metallic": metallic,
+                    "roughness": roughness,
+                    "hook_length": hook_length,
+                    "hook_rgba": hook_rgba,
+                }
+            )
+        return {
+            "name": name,
+            "type": "earrings",
+            "layer": layer,
+            "bone": bone,
+            "mirror": mirror,
+            "drops": drops,
+        }
 
     if att_type == "cloak":
         hood = data.get("hood", False)
@@ -790,22 +940,53 @@ def _resolve_rig_bone(rig: Any, bone_name: str) -> str:
     raise ValueError(f"Bone {bone_name!r} does not exist on armature {rig.name!r}")
 
 
+def _make_pbr_material(
+    name: str,
+    rgba: Sequence[float],
+    *,
+    metallic: float = 0.0,
+    roughness: float = 0.5,
+    specular_ior: float | None = None,
+) -> Any:
+    import bpy
+
+    mat = bpy.data.materials.new(name)
+    if getattr(mat, "node_tree", None) is None and not getattr(mat, "use_nodes", False):
+        mat.use_nodes = True
+    rgba_4 = (
+        float(rgba[0]),
+        float(rgba[1]),
+        float(rgba[2]),
+        float(rgba[3]) if len(rgba) == 4 else 1.0,
+    )
+    if hasattr(mat, "diffuse_color"):
+        mat.diffuse_color = rgba_4
+    nt = getattr(mat, "node_tree", None)
+    bsdf = nt.nodes.get("Principled BSDF") if nt is not None else None
+    if bsdf is not None:
+        bsdf.inputs["Base Color"].default_value = rgba_4
+        if "Metallic" in bsdf.inputs:
+            bsdf.inputs["Metallic"].default_value = float(metallic)
+        bsdf.inputs["Roughness"].default_value = float(roughness)
+        if "Alpha" in bsdf.inputs:
+            bsdf.inputs["Alpha"].default_value = rgba_4[3]
+        if specular_ior is not None and "Specular IOR Level" in bsdf.inputs:
+            bsdf.inputs["Specular IOR Level"].default_value = float(specular_ior)
+    return mat
+
+
 def _make_matte_material(
     name: str,
     rgba: Sequence[float],
     roughness: float,
 ) -> Any:
-    import bpy
-
-    mat = bpy.data.materials.new(name)
-    mat.use_nodes = True
-    bsdf = mat.node_tree.nodes.get("Principled BSDF")
-    if bsdf is not None:
-        bsdf.inputs["Base Color"].default_value = tuple(rgba)
-        bsdf.inputs["Roughness"].default_value = float(roughness)
-        if "Specular IOR Level" in bsdf.inputs:
-            bsdf.inputs["Specular IOR Level"].default_value = 0.15
-    return mat
+    return _make_pbr_material(
+        name,
+        rgba,
+        metallic=0.0,
+        roughness=roughness,
+        specular_ior=0.15,
+    )
 
 
 def _set_matte_material(
@@ -1473,6 +1654,252 @@ def _build_coat_skirt_mesh(
     return obj
 
 
+def _add_coin_bmesh(
+    bm: Any,
+    center: Any,
+    radius: float,
+    thickness: float,
+    mat_index: int,
+    *,
+    n_seg: int = 28,
+) -> float:
+    """Add a beveled circular coin disc in the YZ profile plane; returns top Z."""
+    from mathutils import Vector
+
+    half_t = thickness * 0.5
+    inner_r = radius * 0.88
+    chamfer_x = half_t * 0.72
+    cx, cy, cz = center.x, center.y, center.z
+
+    left_center = bm.verts.new(Vector((cx - half_t, cy, cz)))
+    right_center = bm.verts.new(Vector((cx + half_t, cy, cz)))
+
+    left_in: list[Any] = []
+    left_out: list[Any] = []
+    right_out: list[Any] = []
+    right_in: list[Any] = []
+    for i in range(n_seg):
+        ang = (2.0 * math.pi * i) / n_seg
+        cos_a = math.cos(ang)
+        sin_a = math.sin(ang)
+        left_in.append(bm.verts.new(Vector((cx - half_t, cy + inner_r * cos_a, cz + inner_r * sin_a))))
+        left_out.append(bm.verts.new(Vector((cx - chamfer_x, cy + radius * cos_a, cz + radius * sin_a))))
+        right_out.append(bm.verts.new(Vector((cx + chamfer_x, cy + radius * cos_a, cz + radius * sin_a))))
+        right_in.append(bm.verts.new(Vector((cx + half_t, cy + inner_r * cos_a, cz + inner_r * sin_a))))
+
+    created: list[Any] = []
+    for i in range(n_seg):
+        inext = (i + 1) % n_seg
+        created.append(bm.faces.new((left_center, left_in[inext], left_in[i])))
+        created.append(bm.faces.new((left_in[i], left_in[inext], left_out[inext], left_out[i])))
+        created.append(bm.faces.new((left_out[i], left_out[inext], right_out[inext], right_out[i])))
+        created.append(bm.faces.new((right_out[i], right_out[inext], right_in[inext], right_in[i])))
+        created.append(bm.faces.new((right_center, right_in[i], right_in[inext])))
+    for face in created:
+        face.material_index = mat_index
+    return cz + radius
+
+
+def _add_teardrop_bmesh(
+    bm: Any,
+    center: Any,
+    radius: float,
+    mat_index: int,
+    *,
+    n_lat: int = 14,
+    n_lon: int = 24,
+) -> float:
+    """Add a vertically elongated teardrop bead centered at center; returns top Z."""
+    from mathutils import Vector
+
+    cx, cy, cz = center.x, center.y, center.z
+    z_bot = cz - 1.25 * radius
+    z_top = cz + 1.45 * radius
+
+    bot_v = bm.verts.new(Vector((cx, cy, z_bot)))
+    top_v = bm.verts.new(Vector((cx, cy, z_top)))
+
+    rings: list[list[Any]] = []
+    for j in range(1, n_lat):
+        t = j / n_lat
+        profile = (math.sin(math.pi * t) * (1.0 - 0.55 * t)) / 0.6755
+        lat_r = radius * min(1.0, max(0.0, profile))
+        z = z_bot + (z_top - z_bot) * t
+        ring: list[Any] = []
+        for k in range(n_lon):
+            ang = (2.0 * math.pi * k) / n_lon
+            ring.append(
+                bm.verts.new(Vector((cx + lat_r * math.cos(ang), cy + lat_r * math.sin(ang), z)))
+            )
+        rings.append(ring)
+
+    created: list[Any] = []
+    for k in range(n_lon):
+        knext = (k + 1) % n_lon
+        created.append(bm.faces.new((bot_v, rings[0][knext], rings[0][k])))
+    for j in range(len(rings) - 1):
+        r0 = rings[j]
+        r1 = rings[j + 1]
+        for k in range(n_lon):
+            knext = (k + 1) % n_lon
+            created.append(bm.faces.new((r0[k], r0[knext], r1[knext], r1[k])))
+    for k in range(n_lon):
+        knext = (k + 1) % n_lon
+        created.append(bm.faces.new((rings[-1][k], rings[-1][knext], top_v)))
+    for face in created:
+        face.material_index = mat_index
+    return z_top
+
+
+def _add_hook_bmesh(
+    bm: Any,
+    cx: float,
+    cy: float,
+    z_top: float,
+    hook_length: float,
+    drop_radius: float,
+    mat_index: int,
+    *,
+    n_seg: int = 8,
+    n_steps: int = 6,
+) -> None:
+    """Add a thin closed wire connector rising from z_top to z_top + hook_length."""
+    from mathutils import Vector
+
+    wire_r = max(0.0004, min(0.0012, drop_radius * 0.12))
+    z_start = z_top - wire_r * 0.5
+    z_end = z_top + hook_length
+
+    rings: list[list[Any]] = []
+    for j in range(n_steps + 1):
+        s = j / n_steps
+        z = z_start + (z_end - z_start) * s
+        # Subtle forward arc along Y so the wire reads as a delicate curved hook
+        y_arc = cy - math.sin(math.pi * s) * wire_r * 1.4
+        ring: list[Any] = []
+        for k in range(n_seg):
+            ang = (2.0 * math.pi * k) / n_seg
+            ring.append(
+                bm.verts.new(Vector((cx + wire_r * math.cos(ang), y_arc + wire_r * math.sin(ang), z)))
+            )
+        rings.append(ring)
+
+    created: list[Any] = []
+    created.append(bm.faces.new(list(reversed(rings[0]))))
+    for j in range(n_steps):
+        r0 = rings[j]
+        r1 = rings[j + 1]
+        for k in range(n_seg):
+            knext = (k + 1) % n_seg
+            created.append(bm.faces.new((r0[k], r0[knext], r1[knext], r1[k])))
+    created.append(bm.faces.new(rings[-1]))
+    for face in created:
+        face.material_index = mat_index
+
+
+def _build_earrings_mesh(
+    name: str,
+    rig: Any,
+    bone_name: str,
+    spec: Mapping[str, Any],
+    collection: Any,
+) -> Any:
+    import bmesh
+    from mathutils import Vector
+
+    resolved_bone = _resolve_rig_bone(rig, bone_name)
+    pb = rig.pose.bones.get(resolved_bone)
+    bone_local_head = Vector(pb.head) if pb is not None else Vector((0.0, 0.0, 0.0))
+
+    bm = bmesh.new()
+    materials: list[Any] = []
+    mat_slots: dict[tuple[Any, ...], int] = {}
+
+    def _get_mat_slot(
+        role: str,
+        rgba: Sequence[float],
+        metallic: float,
+        roughness: float,
+    ) -> int:
+        rgba_4 = (
+            float(rgba[0]),
+            float(rgba[1]),
+            float(rgba[2]),
+            float(rgba[3]) if len(rgba) == 4 else 1.0,
+        )
+        key = (
+            role,
+            tuple(round(c, 6) for c in rgba_4),
+            round(float(metallic), 6),
+            round(float(roughness), 6),
+        )
+        if key not in mat_slots:
+            idx = len(materials)
+            mat = _make_pbr_material(
+                f"{name}_{role}_{idx}",
+                rgba_4,
+                metallic=metallic,
+                roughness=roughness,
+            )
+            materials.append(mat)
+            mat_slots[key] = idx
+        return mat_slots[key]
+
+    mirror = bool(spec.get("mirror", True))
+    for drop in spec["drops"]:
+        ox, oy, oz = (float(c) for c in drop["offset"])
+        radius = float(drop["radius"])
+        raw_thickness = drop.get("thickness")
+        thickness = (
+            min(0.02, max(0.0006, radius * 0.35))
+            if raw_thickness is None
+            else float(raw_thickness)
+        )
+        shape = drop["shape"]
+        rgba = drop["rgba"]
+        metallic = float(drop.get("metallic", 0.22))
+        roughness = float(drop.get("roughness", 0.32))
+        hook_length = float(drop.get("hook_length", 0.008))
+        hook_rgba = drop.get("hook_rgba", (0.92, 0.68, 0.16, 1.0))
+
+        drop_mat_idx = _get_mat_slot("drop", rgba, metallic, roughness)
+        hook_mat_idx = (
+            _get_mat_slot("hook", hook_rgba, 0.25, 0.28)
+            if hook_length > 0.0
+            else None
+        )
+
+        x_signs = (1.0, -1.0) if (mirror and ox != 0.0) else (1.0,)
+        for sx in x_signs:
+            local_center = bone_local_head + Vector((ox * sx, oy, oz))
+            if shape == "coin":
+                z_top = _add_coin_bmesh(bm, local_center, radius, thickness, drop_mat_idx)
+            elif shape == "teardrop":
+                z_top = _add_teardrop_bmesh(bm, local_center, radius, drop_mat_idx)
+            else:
+                raise ValueError(f"Unsupported earring drop shape: {shape!r}")
+
+            if hook_mat_idx is not None and hook_length > 0.0:
+                _add_hook_bmesh(
+                    bm,
+                    local_center.x,
+                    local_center.y,
+                    z_top,
+                    hook_length,
+                    radius,
+                    hook_mat_idx,
+                )
+
+    if pb is not None:
+        bmesh.ops.transform(bm, matrix=rig.matrix_world, verts=bm.verts)
+    bmesh.ops.recalc_face_normals(bm, faces=bm.faces)
+    obj = _create_bmesh_object(name, bm, collection)
+    for mat in materials:
+        obj.data.materials.append(mat)
+    _parent_to_bone(obj, rig, resolved_bone)
+    return obj
+
+
 def _strip_drivers(datablock: Any) -> None:
     anim = getattr(datablock, "animation_data", None)
     if anim is None:
@@ -1496,6 +1923,121 @@ def _collect_collections_postorder(root_col: Any, _seen: set[int] | None = None)
         out.extend(_collect_collections_postorder(child, seen))
     out.append(root_col)
     return out
+
+
+def _match_material_override(
+    mat_name: str,
+    overrides: Mapping[str, Mapping[str, Any]],
+    folded_overrides: Mapping[str, tuple[str, Mapping[str, Any]]],
+) -> tuple[str, Mapping[str, Any]] | None:
+    if mat_name in overrides:
+        return mat_name, overrides[mat_name]
+    stripped = _BLENDER_SUFFIX_RE.sub("", mat_name)
+    if stripped in overrides:
+        return stripped, overrides[stripped]
+    folded_name = mat_name.casefold()
+    if folded_name in folded_overrides:
+        return folded_overrides[folded_name]
+    folded_stripped = stripped.casefold()
+    if folded_stripped in folded_overrides:
+        return folded_overrides[folded_stripped]
+    return None
+
+
+def _apply_blend_material_overrides(
+    objects: Sequence[Any],
+    overrides: Mapping[str, Mapping[str, Any]],
+) -> int:
+    """Update matching Principled BSDF materials on appended blend objects in-place."""
+    if not overrides:
+        return 0
+    folded_overrides = {k.casefold(): (k, v) for k, v in overrides.items()}
+    seen_mats: set[int] = set()
+    matched_keys: set[str] = set()
+    updated = 0
+
+    for obj in objects:
+        if getattr(obj, "type", None) != "MESH":
+            continue
+        data = getattr(obj, "data", None)
+        if data is None:
+            continue
+        for mat in list(getattr(data, "materials", []) or []):
+            if mat is None or id(mat) in seen_mats:
+                continue
+            seen_mats.add(id(mat))
+            match = _match_material_override(mat.name, overrides, folded_overrides)
+            if match is None:
+                continue
+            matched_key, ov = match
+            matched_keys.add(matched_key)
+
+            raw_rgba = ov["rgba"]
+            rgba = (
+                float(raw_rgba[0]),
+                float(raw_rgba[1]),
+                float(raw_rgba[2]),
+                float(raw_rgba[3]) if len(raw_rgba) == 4 else 1.0,
+            )
+            if hasattr(mat, "diffuse_color"):
+                mat.diffuse_color = rgba
+            if getattr(mat, "node_tree", None) is None and not getattr(mat, "use_nodes", False):
+                mat.use_nodes = True
+            nt = getattr(mat, "node_tree", None)
+            if nt is None:
+                updated += 1
+                continue
+
+            nodes = getattr(nt, "nodes", None) or []
+            links = getattr(nt, "links", None)
+            bsdf_nodes = [
+                n
+                for n in nodes
+                if getattr(n, "bl_idname", None) == "ShaderNodeBsdfPrincipled"
+                or getattr(n, "type", None) == "BSDF_PRINCIPLED"
+            ]
+            if not bsdf_nodes and hasattr(nodes, "get"):
+                fallback_bsdf = nodes.get("Principled BSDF")
+                if fallback_bsdf is not None:
+                    bsdf_nodes = [fallback_bsdf]
+
+            if not bsdf_nodes:
+                continue
+
+            def _set_socket(
+                bsdf_node: Any,
+                socket_name: str,
+                value: Any,
+                *,
+                unlink: bool = True,
+            ) -> None:
+                inputs = getattr(bsdf_node, "inputs", None)
+                if inputs is None or socket_name not in inputs:
+                    return
+                sock = inputs[socket_name]
+                if unlink and links is not None:
+                    for lk in list(links):
+                        if getattr(lk, "to_socket", None) == sock:
+                            links.remove(lk)
+                sock.default_value = value
+
+            for bsdf in bsdf_nodes:
+                _set_socket(bsdf, "Base Color", rgba)
+                _set_socket(bsdf, "Alpha", rgba[3], unlink=(rgba[3] < 1.0))
+                if ov.get("metallic") is not None:
+                    _set_socket(bsdf, "Metallic", float(ov["metallic"]))
+                if ov.get("roughness") is not None:
+                    _set_socket(bsdf, "Roughness", float(ov["roughness"]))
+            updated += 1
+
+    unmatched = [k for k in overrides if k not in matched_keys]
+    if unmatched:
+        warnings.warn(
+            f"material_overrides matched no materials for keys: {unmatched!r}",
+            UserWarning,
+            stacklevel=2,
+        )
+    return updated
 
 
 def _append_blend_attachment(
@@ -1631,6 +2173,9 @@ def _append_blend_attachment(
                 _set_matte_material(
                     obj, f"{spec['name']}_{obj.name}_mat", spec["rgba"], roughness=0.82
                 )
+
+    if spec.get("material_overrides"):
+        _apply_blend_material_overrides(appended, spec["material_overrides"])
 
     return appended
 
@@ -2106,6 +2651,8 @@ def build_hero_blend(
             _build_hat_mesh(att_name, rig, att["bone"], att, target_col)
         elif att_type == "coat_skirt":
             _build_coat_skirt_mesh(att_name, rig, att["bone"], att, target_col)
+        elif att_type == "earrings":
+            _build_earrings_mesh(att_name, rig, att["bone"], att, target_col)
         elif att_type == "blend":
             _append_blend_attachment(att, rig, att["bone"], target_col, assets_root)
         else:

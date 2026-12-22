@@ -5,6 +5,7 @@ import hashlib
 import importlib.util
 import io
 import json
+import math
 from pathlib import Path
 import sys
 from tempfile import TemporaryDirectory
@@ -133,6 +134,35 @@ class HeroRigsValidationTests(unittest.TestCase):
                             "scale": 0.85,
                             "offset": [0.0, -0.05, 0.01],
                             "rotation_deg": [0.0, 15.0, 0.0],
+                            "material_overrides": {
+                                "Briar": {
+                                    "rgba": [0.22, 0.09, 0.04],
+                                    "metallic": 0.0,
+                                    "roughness": 0.65,
+                                },
+                                "GoldBand": {"rgba": [0.92, 0.70, 0.18, 1.0]},
+                            },
+                        },
+                        {
+                            "name": "Earrings",
+                            "type": "earrings",
+                            "drops": [
+                                {
+                                    "offset": [0.075, 0.0, -0.015],
+                                    "radius": 0.008,
+                                    "shape": "coin",
+                                    "rgba": [0.92, 0.68, 0.16],
+                                },
+                                {
+                                    "offset": [0.075, -0.012, -0.025],
+                                    "radius": 0.005,
+                                    "shape": "teardrop",
+                                    "rgba": [0.58, 0.04, 0.04, 1.0],
+                                    "metallic": 0.05,
+                                    "roughness": 0.18,
+                                    "hook_length": 0.0,
+                                },
+                            ],
                         },
                     ],
                 )
@@ -181,6 +211,29 @@ class HeroRigsValidationTests(unittest.TestCase):
         self.assertTrue(by_name["Pipe"]["center_origin"])
         self.assertEqual(by_name["Pipe"]["scale"], [0.85, 0.85, 0.85])
         self.assertEqual(by_name["Pipe"]["collection"], "BriarPipe")
+        self.assertEqual(
+            by_name["Pipe"]["material_overrides"]["Briar"],
+            {"rgba": [0.22, 0.09, 0.04, 1.0], "metallic": 0.0, "roughness": 0.65},
+        )
+        self.assertEqual(
+            by_name["Pipe"]["material_overrides"]["GoldBand"],
+            {"rgba": [0.92, 0.70, 0.18, 1.0]},
+        )
+
+        ear = by_name["Earrings"]
+        self.assertEqual(ear["bone"], "head")
+        self.assertEqual(ear["layer"], "props")
+        self.assertTrue(ear["mirror"])
+        self.assertEqual(len(ear["drops"]), 2)
+        self.assertAlmostEqual(ear["drops"][0]["thickness"], 0.008 * 0.35, places=6)
+        self.assertEqual(ear["drops"][0]["rgba"], [0.92, 0.68, 0.16, 1.0])
+        self.assertEqual(ear["drops"][0]["metallic"], 0.22)
+        self.assertEqual(ear["drops"][0]["roughness"], 0.32)
+        self.assertEqual(ear["drops"][0]["hook_length"], 0.008)
+        self.assertEqual(ear["drops"][0]["hook_rgba"], [0.92, 0.68, 0.16, 1.0])
+        self.assertEqual(ear["drops"][1]["hook_length"], 0.0)
+        self.assertEqual(ear["drops"][1]["metallic"], 0.05)
+        self.assertEqual(ear["drops"][1]["roughness"], 0.18)
 
         self.assertEqual(hero_rigs.validate_hero_spec(out), out)
 
@@ -347,12 +400,65 @@ class HeroRigsValidationTests(unittest.TestCase):
                     "rgba": [1, 1, 1, 1],
                 }
             ],
+            [{"name": "p", "type": "blend", "blend_path": "a.blend", "material_overrides": []}],
+            [{"name": "p", "type": "blend", "blend_path": "a.blend", "rgba": [1, 1, 1, 1], "material_overrides": {"Gold": {"rgba": [1, 0, 0, 1]}}}],
+            [{"name": "p", "type": "blend", "blend_path": "a.blend", "material_overrides": {"Gold": {"rgba": [1, 0, 0, 1]}, " gold ": {"rgba": [0, 1, 0, 1]}}}],
+            [{"name": "p", "type": "blend", "blend_path": "a.blend", "material_overrides": {"": {"rgba": [1, 1, 1, 1]}}}],
+            [{"name": "p", "type": "blend", "blend_path": "a.blend", "material_overrides": {"Gold": {}}}],
+            [{"name": "p", "type": "blend", "blend_path": "a.blend", "material_overrides": {"Gold": {"rgba": [1, 1, 1, 1], "metallic": 1.2}}}],
+            [{"name": "p", "type": "blend", "blend_path": "a.blend", "material_overrides": {"Gold": {"rgba": [1, 1, 1, 1], "roughness": -0.1}}}],
+            [{"name": "p", "type": "blend", "blend_path": "a.blend", "material_overrides": {"Gold": {"rgba": [1, 1, 1, 1], "metallic": True}}}],
+            [{"name": "e", "type": "earrings", "drops": []}],
+            [{"name": "e", "type": "earrings", "mirror": "yes", "drops": [{"offset": [0.07, 0, 0], "radius": 0.008, "shape": "coin", "rgba": [1, 1, 1, 1]}]}],
+            [{"name": "e", "type": "earrings", "drops": [{"offset": [0.07, 0], "radius": 0.008, "shape": "coin", "rgba": [1, 1, 1, 1]}]}],
+            [{"name": "e", "type": "earrings", "drops": [{"offset": [0.07, 0, 0], "radius": 0.001, "shape": "coin", "rgba": [1, 1, 1, 1]}]}],
+            [{"name": "e", "type": "earrings", "drops": [{"offset": [0.07, 0, 0], "radius": 0.06, "shape": "coin", "rgba": [1, 1, 1, 1]}]}],
+            [{"name": "e", "type": "earrings", "drops": [{"offset": [0.07, 0, 0], "radius": 0.008, "thickness": 0.0005, "shape": "coin", "rgba": [1, 1, 1, 1]}]}],
+            [{"name": "e", "type": "earrings", "drops": [{"offset": [0.07, 0, 0], "radius": 0.008, "thickness": 0.03, "shape": "coin", "rgba": [1, 1, 1, 1]}]}],
+            [{"name": "e", "type": "earrings", "drops": [{"offset": [0.07, 0, 0], "radius": 0.008, "shape": "cube", "rgba": [1, 1, 1, 1]}]}],
+            [{"name": "e", "type": "earrings", "drops": [{"offset": [0.07, 0, 0], "radius": 0.008, "shape": "coin", "rgba": [1, 1]}]}],
+            [{"name": "e", "type": "earrings", "drops": [{"offset": [0.07, 0, 0], "radius": 0.008, "shape": "coin", "rgba": [1, 1, 1, 1], "metallic": 1.1}]}],
+            [{"name": "e", "type": "earrings", "drops": [{"offset": [0.07, 0, 0], "radius": 0.008, "shape": "coin", "rgba": [1, 1, 1, 1], "roughness": -0.1}]}],
+            [{"name": "e", "type": "earrings", "drops": [{"offset": [0.07, 0, 0], "radius": 0.008, "shape": "coin", "rgba": [1, 1, 1, 1], "hook_length": 0.05}]}],
+            [{"name": "e", "type": "earrings", "drops": [{"offset": [0.07, 0, 0], "radius": 0.008, "shape": "coin", "rgba": [1, 1, 1, 1], "hook_rgba": [1, 2, 0, 1]}]}],
         ]
         for bad_atts in bad_attachment_lists:
             with self.assertRaises(ValueError):
                 hero_rigs.validate_hero_spec(
                     _minimal_spec(Wulfric=_minimal_hero(attachments=bad_atts))
                 )
+
+
+    def test_earrings_validation_boundary_and_defaults(self):
+        spec = hero_rigs.validate_hero_spec(
+            _minimal_spec(
+                Ru=_minimal_hero(
+                    attachments=[
+                        {
+                            "name": "RuEarrings",
+                            "type": "earrings",
+                            "bone": "head",
+                            "layer": "headgear",
+                            "mirror": False,
+                            "drops": [
+                                {
+                                    "offset": [0.072, -0.004, -0.02],
+                                    "radius": 0.0012,
+                                    "shape": "coin",
+                                    "rgba": [0.95, 0.72, 0.18, 1.0],
+                                }
+                            ],
+                        }
+                    ]
+                )
+            )
+        )
+        ear = spec["heroes"]["Ru"]["attachments"][0]
+        self.assertFalse(ear["mirror"])
+        self.assertEqual(ear["layer"], "headgear")
+        # Tiny radius clamps default thickness strictly above 0.0005 so spec remains idempotent
+        self.assertGreater(ear["drops"][0]["thickness"], 0.0005)
+        self.assertEqual(hero_rigs.validate_hero_spec(spec), spec)
 
 
 class HeroRigsLookupAndHelperTests(unittest.TestCase):
@@ -1209,3 +1315,253 @@ class HeroRigsLookupAndHelperTests(unittest.TestCase):
             self.assertIn("MPFB_Wulfric_clothes_0_shirt", matte_names)
             self.assertNotIn("MPFB_Wulfric_eyes", matte_names)
             self.assertTrue(Path(entry["blend"]).is_file())
+
+    @unittest.skipUnless(_HAS_BPY, "requires Blender bpy")
+    def test_build_earrings_mesh_real_bpy_mirrored_and_unmirrored(self):
+        bpy = _REAL_BPY
+        arm = bpy.data.armatures.new("TestEarringArm")
+        rig = bpy.data.objects.new("TestEarringRig", arm)
+        col = bpy.data.collections.new("TestEarringProps")
+        bpy.context.scene.collection.objects.link(rig)
+        bpy.context.scene.collection.children.link(col)
+
+        created_objs = [rig]
+        try:
+            bpy.context.view_layer.objects.active = rig
+            bpy.ops.object.mode_set(mode="EDIT")
+            bone = arm.edit_bones.new("head")
+            bone.head = (0.0, 0.0, 1.5)
+            bone.tail = (0.0, 0.0, 1.7)
+            bpy.ops.object.mode_set(mode="OBJECT")
+
+            rig.scale = (0.8, 0.8, 0.8)
+            rig.location = (0.0, 0.0, 0.1)
+            bpy.context.view_layer.update()
+
+            att = hero_rigs.validate_hero_spec(
+                _minimal_spec(
+                    Ru=_minimal_hero(
+                        attachments=[
+                            {
+                                "name": "RuEarrings",
+                                "type": "earrings",
+                                "mirror": True,
+                                "drops": [
+                                    {
+                                        "offset": [0.08, 0.0, -0.02],
+                                        "radius": 0.008,
+                                        "thickness": 0.003,
+                                        "shape": "coin",
+                                        "rgba": [0.92, 0.68, 0.16, 1.0],
+                                        "metallic": 0.25,
+                                        "roughness": 0.30,
+                                        "hook_length": 0.010,
+                                        "hook_rgba": [0.95, 0.75, 0.20, 1.0],
+                                    },
+                                    {
+                                        "offset": [0.08, -0.015, -0.03],
+                                        "radius": 0.005,
+                                        "shape": "teardrop",
+                                        "rgba": [0.62, 0.04, 0.04, 1.0],
+                                        "metallic": 0.05,
+                                        "roughness": 0.18,
+                                        "hook_length": 0.008,
+                                        "hook_rgba": [0.95, 0.75, 0.20, 1.0],
+                                    },
+                                ],
+                            }
+                        ]
+                    )
+                )
+            )["heroes"]["Ru"]["attachments"][0]
+
+            ear_obj = hero_rigs._build_earrings_mesh("Ru_Earrings", rig, "head", att, col)
+            created_objs.append(ear_obj)
+
+            self.assertEqual(ear_obj.type, "MESH")
+            self.assertIs(ear_obj.parent, rig)
+            self.assertEqual(ear_obj.parent_type, "BONE")
+            self.assertEqual(ear_obj.parent_bone, "head")
+            self.assertIn(ear_obj, list(col.objects))
+
+            # Scaled world X center for offset 0.08 at rig.scale=0.8 is +/-0.064
+            xs = [v.co.x for v in ear_obj.data.vertices]
+            pos_xs = [x for x in xs if x > 0.03]
+            neg_xs = [x for x in xs if x < -0.03]
+            self.assertTrue(pos_xs and neg_xs)
+            self.assertAlmostEqual(max(pos_xs), 0.064 + 0.8 * 0.005, places=4)
+            self.assertAlmostEqual(min(neg_xs), -0.064 - 0.8 * 0.005, places=4)
+
+            # Coin + hook + teardrop materials assigned to polygons
+            mats = list(ear_obj.data.materials)
+            self.assertEqual(len(mats), 3)
+            used_slots = {p.material_index for p in ear_obj.data.polygons}
+            self.assertEqual(used_slots, {0, 1, 2})
+
+            bsdf_coin = mats[0].node_tree.nodes.get("Principled BSDF")
+            self.assertAlmostEqual(bsdf_coin.inputs["Base Color"].default_value[0], 0.92, places=4)
+            self.assertAlmostEqual(bsdf_coin.inputs["Metallic"].default_value, 0.25, places=4)
+            self.assertAlmostEqual(bsdf_coin.inputs["Roughness"].default_value, 0.30, places=4)
+            self.assertAlmostEqual(bsdf_coin.inputs["Alpha"].default_value, 1.0, places=4)
+
+            bsdf_hook = mats[1].node_tree.nodes.get("Principled BSDF")
+            self.assertAlmostEqual(bsdf_hook.inputs["Base Color"].default_value[0], 0.95, places=4)
+            self.assertAlmostEqual(bsdf_hook.inputs["Base Color"].default_value[1], 0.75, places=4)
+            self.assertAlmostEqual(bsdf_hook.inputs["Base Color"].default_value[2], 0.20, places=4)
+            self.assertAlmostEqual(bsdf_hook.inputs["Metallic"].default_value, 0.25, places=4)
+            self.assertAlmostEqual(bsdf_hook.inputs["Roughness"].default_value, 0.28, places=4)
+            self.assertAlmostEqual(bsdf_hook.inputs["Alpha"].default_value, 1.0, places=4)
+
+            bsdf_gem = mats[2].node_tree.nodes.get("Principled BSDF")
+            self.assertAlmostEqual(bsdf_gem.inputs["Base Color"].default_value[0], 0.62, places=4)
+            self.assertAlmostEqual(bsdf_gem.inputs["Metallic"].default_value, 0.05, places=4)
+            self.assertAlmostEqual(bsdf_gem.inputs["Roughness"].default_value, 0.18, places=4)
+
+            # Unmirrored single-side check
+            att_single = dict(att, mirror=False)
+            single_obj = hero_rigs._build_earrings_mesh("Ru_EarringSingle", rig, "head", att_single, col)
+            created_objs.append(single_obj)
+            self.assertTrue(all(v.co.x > 0.03 for v in single_obj.data.vertices))
+
+            # Rotated rig orientation + Alpha < 1.0 check: +90 deg Z maps local +X/-X into world +Y/-Y
+            rig.rotation_euler = (0.0, 0.0, math.radians(90.0))
+            bpy.context.view_layer.update()
+            att_rot = hero_rigs.validate_hero_spec(
+                _minimal_spec(
+                    Ru=_minimal_hero(
+                        attachments=[
+                            {
+                                "name": "RuEarringsRot",
+                                "type": "earrings",
+                                "mirror": True,
+                                "drops": [
+                                    {
+                                        "offset": [0.08, 0.0, -0.02],
+                                        "radius": 0.008,
+                                        "thickness": 0.003,
+                                        "shape": "coin",
+                                        "rgba": [0.5, 0.1, 0.1, 0.65],
+                                        "hook_length": 0.0,
+                                    }
+                                ],
+                            }
+                        ]
+                    )
+                )
+            )["heroes"]["Ru"]["attachments"][0]
+            rot_obj = hero_rigs._build_earrings_mesh("Ru_EarringsRot", rig, "head", att_rot, col)
+            created_objs.append(rot_obj)
+            rot_ys = [v.co.y for v in rot_obj.data.vertices]
+            rot_xs = [abs(v.co.x) for v in rot_obj.data.vertices]
+            self.assertTrue(any(y > 0.05 for y in rot_ys) and any(y < -0.05 for y in rot_ys))
+            # Coin disc normal rotated from world X to world Y, so X extent is now radius (0.8 * 0.008 = 0.0064)
+            self.assertAlmostEqual(max(rot_xs), 0.8 * 0.008, places=4)
+            bsdf_rot = rot_obj.data.materials[0].node_tree.nodes.get("Principled BSDF")
+            self.assertAlmostEqual(bsdf_rot.inputs["Alpha"].default_value, 0.65, places=4)
+        finally:
+            for obj in created_objs:
+                data = obj.data
+                bpy.data.objects.remove(obj, do_unlink=True)
+                if data is not None and data.users == 0:
+                    if isinstance(data, bpy.types.Armature):
+                        bpy.data.armatures.remove(data)
+                    elif isinstance(data, bpy.types.Mesh):
+                        for m in list(data.materials):
+                            if m is not None and m.users <= 1:
+                                bpy.data.materials.remove(m)
+                        bpy.data.meshes.remove(data)
+            bpy.data.collections.remove(col)
+
+    @unittest.skipUnless(_HAS_BPY, "requires Blender bpy")
+    def test_apply_blend_material_overrides_real_bpy(self):
+        bpy = _REAL_BPY
+        mesh = bpy.data.meshes.new("TestHornMesh")
+        obj = bpy.data.objects.new("TestHorns", mesh)
+        bpy.context.scene.collection.objects.link(obj)
+
+        def _make_mat(name, rgba, metallic, roughness, *, link_color=False, link_alpha=False):
+            mat = bpy.data.materials.new(name)
+            if getattr(mat, "node_tree", None) is None and not getattr(mat, "use_nodes", False):
+                mat.use_nodes = True
+            nt = mat.node_tree
+            bsdf = nt.nodes.get("Principled BSDF")
+            bsdf.inputs["Base Color"].default_value = rgba
+            bsdf.inputs["Metallic"].default_value = metallic
+            bsdf.inputs["Roughness"].default_value = roughness
+            if link_color:
+                rgb_node = nt.nodes.new("ShaderNodeRGB")
+                rgb_node.outputs[0].default_value = rgba
+                nt.links.new(rgb_node.outputs[0], bsdf.inputs["Base Color"])
+            if link_alpha:
+                val_node = nt.nodes.new("ShaderNodeValue")
+                val_node.outputs[0].default_value = 0.2
+                nt.links.new(val_node.outputs[0], bsdf.inputs["Alpha"])
+            return mat
+
+        mat_gold = _make_mat(
+            "Antique gold", (0.2, 0.2, 0.2, 1.0), 0.9, 0.8, link_color=True, link_alpha=True
+        )
+        mat_gold_dup = _make_mat("Antique gold.001", (0.2, 0.2, 0.2, 1.0), 0.9, 0.8)
+        mat_horn = _make_mat("grooved horn", (0.5, 0.5, 0.5, 1.0), 0.5, 0.1)
+        mat_other = _make_mat("Unmatched Silver", (0.7, 0.7, 0.75, 1.0), 0.85, 0.22)
+        mat_diffuse = bpy.data.materials.new("NonPrincipledMat")
+        if getattr(mat_diffuse, "node_tree", None) is None and not getattr(mat_diffuse, "use_nodes", False):
+            mat_diffuse.use_nodes = True
+        mat_diffuse.node_tree.nodes.clear()
+        out_n = mat_diffuse.node_tree.nodes.new("ShaderNodeOutputMaterial")
+        diff_n = mat_diffuse.node_tree.nodes.new("ShaderNodeBsdfDiffuse")
+        mat_diffuse.node_tree.links.new(diff_n.outputs["BSDF"], out_n.inputs["Surface"])
+
+        for m in (mat_gold, mat_gold_dup, mat_horn, mat_other, mat_diffuse):
+            mesh.materials.append(m)
+
+        try:
+            overrides = {
+                "Antique gold": {
+                    "rgba": [0.92, 0.70, 0.18, 0.75],
+                    "metallic": 0.20,
+                    "roughness": 0.30,
+                },
+                "Grooved horn": {
+                    "rgba": [0.04, 0.04, 0.05, 1.0],
+                    "metallic": 0.0,
+                    "roughness": 0.72,
+                },
+                "NonPrincipledMat": {
+                    "rgba": [0.3, 0.4, 0.5, 1.0],
+                },
+                "TypoMissingMat": {
+                    "rgba": [0.1, 0.2, 0.3, 1.0],
+                },
+            }
+            with self.assertWarnsRegex(UserWarning, "TypoMissingMat"):
+                updated = hero_rigs._apply_blend_material_overrides([obj], overrides)
+            # NonPrincipledMat has no BSDF_PRINCIPLED node so it is not counted in updated
+            self.assertEqual(updated, 3)
+
+            for gold_mat in (mat_gold, mat_gold_dup):
+                bsdf = gold_mat.node_tree.nodes.get("Principled BSDF")
+                self.assertFalse(bsdf.inputs["Base Color"].is_linked)
+                self.assertFalse(bsdf.inputs["Alpha"].is_linked)
+                self.assertAlmostEqual(bsdf.inputs["Base Color"].default_value[0], 0.92, places=4)
+                self.assertAlmostEqual(bsdf.inputs["Base Color"].default_value[1], 0.70, places=4)
+                self.assertAlmostEqual(bsdf.inputs["Base Color"].default_value[2], 0.18, places=4)
+                self.assertAlmostEqual(bsdf.inputs["Alpha"].default_value, 0.75, places=4)
+                self.assertAlmostEqual(bsdf.inputs["Metallic"].default_value, 0.20, places=4)
+                self.assertAlmostEqual(bsdf.inputs["Roughness"].default_value, 0.30, places=4)
+
+            bsdf_horn = mat_horn.node_tree.nodes.get("Principled BSDF")
+            self.assertAlmostEqual(bsdf_horn.inputs["Base Color"].default_value[0], 0.04, places=4)
+            self.assertAlmostEqual(bsdf_horn.inputs["Metallic"].default_value, 0.0, places=4)
+            self.assertAlmostEqual(bsdf_horn.inputs["Roughness"].default_value, 0.72, places=4)
+            self.assertAlmostEqual(bsdf_horn.inputs["Alpha"].default_value, 1.0, places=4)
+
+            bsdf_other = mat_other.node_tree.nodes.get("Principled BSDF")
+            self.assertAlmostEqual(bsdf_other.inputs["Base Color"].default_value[0], 0.7, places=4)
+            self.assertAlmostEqual(bsdf_other.inputs["Metallic"].default_value, 0.85, places=4)
+            self.assertAlmostEqual(bsdf_other.inputs["Roughness"].default_value, 0.22, places=4)
+        finally:
+            bpy.data.objects.remove(obj, do_unlink=True)
+            bpy.data.meshes.remove(mesh)
+            for m in (mat_gold, mat_gold_dup, mat_horn, mat_other, mat_diffuse):
+                bpy.data.materials.remove(m)
