@@ -719,7 +719,7 @@ def _validate_attachment(raw: Any, label: str) -> dict[str, Any]:
                 maximum=0.30,
             ),
             "chest_depth_ratio": _require_finite_number(
-                data.get("chest_depth_ratio", 0.72),
+                data.get("chest_depth_ratio", 0.86),
                 f"{label}.chest_depth_ratio",
                 exclusive_min=0.40,
                 maximum=1.20,
@@ -2313,8 +2313,8 @@ def _build_scarf_mesh(
     n_major = 36
     n_minor = 16
 
-    center = Vector((neck_pos.x, neck_pos.y - 0.004, neck_pos.z + 0.016))
-    drape_amp = 0.038
+    center = Vector((neck_pos.x, neck_pos.y - 0.004, neck_pos.z + 0.030))
+    drape_amp = 0.046
     bm = bmesh.new()
     rings: list[list[Any]] = []
     for i in range(n_major):
@@ -2323,17 +2323,17 @@ def _build_scarf_mesh(
         sin_u = math.sin(u)
         front_w = max(0.0, -sin_u)
         ripple_r = 0.003 * math.sin(5.0 * u + 0.7) + 0.0018 * math.cos(8.0 * u)
-        dir_xy = Vector((cos_u * 1.14, sin_u * 0.96, 0.0))
+        dir_xy = Vector((cos_u * 1.24, sin_u * 0.98, 0.0))
         # Sinusoidal collarbone drape: dips lower in front (-Y), lifts over trapezius sides, rests higher at nape (+Y).
         fold_z = (
             drape_amp * sin_u
-            + 0.024 * (cos_u * cos_u)
+            + 0.018 * (cos_u * cos_u)
             + 0.0035 * math.sin(3.0 * u + 0.4)
         )
         ring_center = (
             center
             + dir_xy * (major_r + ripple_r)
-            + Vector((0.0, -0.015 * front_w, fold_z))
+            + Vector((0.0, -0.056 * (front_w ** 1.4), fold_z))
         )
         radial = Vector((cos_u, sin_u, 0.0))
         ring: list[Any] = []
@@ -2957,7 +2957,7 @@ def _build_harness_mesh(
     waist_top = _bone_world_tail(rig, "spine05", fallback=waist_pos + Vector((0.0, 0.0, 0.08)))
 
     waist_z = waist_top.z + 0.025
-    torso_cy = waist_pos.y - 0.018
+    torso_cy = waist_pos.y - 0.028
     chest_r = float(spec["chest_radius"])
     waist_r = float(spec["waist_radius"])
     strap_width = float(spec["strap_width"])
@@ -2967,8 +2967,8 @@ def _build_harness_mesh(
     waist_belt = bool(spec.get("waist_belt", True))
     pouch_side = spec.get("pouch_side")
 
-    rx = waist_r * 1.12
-    ry = waist_r * 0.96
+    rx = waist_r * 1.32
+    ry = waist_r * 1.08
     belt_thick = 0.009
     rx_outer = rx + belt_thick
 
@@ -3028,9 +3028,9 @@ def _build_harness_mesh(
 
         x_hip = waist_pos.x - s_sign * (rx_outer + 0.006)
         z_hip = waist_z
-        chest_depth_ratio = float(spec.get("chest_depth_ratio", 0.72))
-        chest_cy = waist_pos.y - 0.024
-        ry_chest = chest_r * chest_depth_ratio * 1.10
+        chest_depth_ratio = float(spec.get("chest_depth_ratio", 0.86))
+        chest_cy = waist_pos.y - 0.028
+        ry_chest = chest_r * chest_depth_ratio * 1.07
         n_loop = 48
 
         loop_pts: list[Any] = []
