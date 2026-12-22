@@ -43,6 +43,18 @@ The MPFB2 runtime uses `runtime/mpfb.json` to pin the MPFB2 addon commit and nin
 
 Pass `--skip-assets` to `setup` to install the addon without downloading asset packs. Run `./comic mpfb assets` to download, verify, and unpack the asset packs into `data`. The `status` command reports `repo_ready` and `assets_ready` and exits `1` when the addon link, commit, or any verified pack is missing. Set `BLENDER_USER_SCRIPTS` to `Studio/.mpfb/scripts` when invoking Blender to load the MPFB2 addon.
 
+## MLX Z-Image runtime
+
+The Apple Silicon MLX runtime uses `runtime/mflux.json` to pin Python `>= 3.12`, `mflux==0.25.0`, `mlx==0.32.5`, `pillow==13.0.0`, the default `mflux-community/z-image-turbo-mflux-q8` model (`guidance=0.0`, `default_steps=9`), and the four `z_image_turbo` attention LoRA targets (`to_q`, `to_k`, `to_v`, `to_out.0`, blocks `0..30`, rank `16`, alpha `16.0`). It installs a dedicated `venv` under `~/.cache/comic-workflow/mflux` or `COMIC_MFLUX_HOME` (overridable with `--root`) and writes `install-receipt.json`.
+
+```sh
+python3 runtime/mflux.py install
+python3 runtime/mflux.py status
+python3 runtime/mflux.py smoke
+```
+
+The `install` command is idempotent and checks `mflux-train` and `mflux-generate-z-image-turbo` in `venv/bin`. The `status` command checks Python version, pinned packages, required binaries, and the local HuggingFace cache (`HF_HUB_CACHE` or `HF_HOME`), exiting `1` when the runtime is incomplete (a missing HuggingFace cache alone still exits `0`). The `smoke` command verifies `mflux`, `mlx.core`, `PIL.Image`, and Metal GPU availability. Both `runtime/mflux.json` and the inference tools enforce `bake_lora: false` (`--no-bake-lora`) because baking LoRA deltas into 8-bit quantized weights truncates approximately 44% of LoRA updates.
+
 ## Asset transfer
 
 The campaign launcher installs the hash-locked `assets.lock` with Python 3.12 in a separate `.assets` environment. DVC and the preview client have independent S3 library requirements. DVC runs without source control inside Studio. The campaign tracks only three directory pointers in the single atomic manifest `Campaign/assets.lock`. Run `./comic save` from the campaign root to upload before changing those pointers.
