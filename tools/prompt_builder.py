@@ -18,6 +18,8 @@ except ImportError:
 AnatomicalSide = Literal["L", "R"]
 ProjectedSide = Literal["viewer's left", "viewer's right", "far side"]
 HoodState = Literal["none", "lowered", "raised"]
+PromptPass = Literal["full", "pass1", "pass2"]
+PassScope = Literal["both", "pass1", "pass2"]
 
 DEFAULT_E5_STYLE_PREFIX = (
     "tmr_e5_ink, hand-inked gothic dark fantasy graphic novel comic art, crisp bold black "
@@ -28,6 +30,8 @@ DEFAULT_E5_STYLE_PREFIX = (
 DEFAULT_LIGHTING = "warm amber rim light and deep slate-indigo shadow pools"
 
 _VALID_ANATOMICAL_SIDES = frozenset({"L", "R"})
+_VALID_PROMPT_PASSES = frozenset({"full", "pass1", "pass2"})
+_VALID_PASS_SCOPES = frozenset({"both", "pass1", "pass2"})
 _HOOD_STATE_PHRASES: dict[str, str] = {
     "none": "",
     "lowered": "lowered hood folded behind the neck, bareheaded",
@@ -112,6 +116,22 @@ def project_anatomical_side(
     return "viewer's left"
 
 
+def _validate_pass_scope(raw_scope: Any, label: str = "pass_scope") -> PassScope:
+    if not isinstance(raw_scope, str) or raw_scope not in _VALID_PASS_SCOPES:
+        raise ValueError(
+            f"{label} must be one of 'both', 'pass1', 'pass2', got {raw_scope!r}"
+        )
+    return raw_scope  # type: ignore[return-value]
+
+
+def _validate_prompt_pass(raw_pass: Any) -> PromptPass:
+    if not isinstance(raw_pass, str) or raw_pass not in _VALID_PROMPT_PASSES:
+        raise ValueError(
+            f"prompt_pass must be one of 'full', 'pass1', 'pass2', got {raw_pass!r}"
+        )
+    return raw_pass  # type: ignore[return-value]
+
+
 def resolve_asymmetric_prop(
     prop: Mapping[str, Any],
     camera_azimuth_deg: float,
@@ -125,6 +145,8 @@ def resolve_asymmetric_prop(
     """
     if not isinstance(prop, Mapping):
         raise ValueError(f"{label} must be a mapping")
+    if "pass_scope" in prop:
+        _validate_pass_scope(prop["pass_scope"], f"{label}.pass_scope")
     side = prop.get("side")
     if side not in _VALID_ANATOMICAL_SIDES:
         raise ValueError(f"{label}.side must be 'L' or 'R', got {side!r}")
@@ -183,6 +205,7 @@ def compose_character_prompt(
     scene_has_candle: bool = False,
     allow_negative_phrases: bool = False,
     occlusion_dot: float = 0.75,
+    prompt_pass: PromptPass = "full",
 ) -> str:
     """Compose a positive-only Edition 5 prompt for Z-Image-Turbo with projected prop sides."""
     if not isinstance(profile, Mapping):
@@ -191,23 +214,37 @@ def compose_character_prompt(
         raise ValueError(
             f"hood_state must be one of 'none', 'lowered', 'raised', got {hood_state!r}"
         )
+    clean_pass = _validate_prompt_pass(prompt_pass)
     clean_angle = _require_non_empty_str(angle_label, "angle_label")
     _require_finite_float(camera_azimuth_deg, "camera_azimuth_deg")
+
+    raw_trigger = (
+        None
+        if clean_pass == "pass1"
+        else (profile.get("trigger") or profile.get("lora_trigger"))
+    )
+    raw_appearance = (
+        (profile.get("pass1_appearance") if clean_pass == "pass1" else None)
+        or profile.get("appearance")
+        or profile.get("identity")
+        or profile.get("face")
+        or profile.get("description")
+    )
+    raw_wardrobe = (
+        (profile.get("pass1_wardrobe") if clean_pass == "pass1" else None)
+        or profile.get("wardrobe")
+        or profile.get("costume")
+        or profile.get("outfit")
+    )
 
     segments: list[str] = []
     for raw_seg, seg_label in (
         (style_prefix, "style_prefix"),
-        (profile.get("trigger") or profile.get("lora_trigger"), "profile.trigger"),
+        (raw_trigger, "profile.trigger"),
         (clean_angle, "angle_label"),
-        (
-            profile.get("appearance")
-            or profile.get("identity")
-            or profile.get("face")
-            or profile.get("description"),
-            "profile.appearance",
-        ),
+        (raw_appearance, "profile.appearance"),
         (profile.get("hair"), "profile.hair"),
-        (profile.get("wardrobe") or profile.get("costume") or profile.get("outfit"), "profile.wardrobe"),
+        (raw_wardrobe, "profile.wardrobe"),
     ):
         text = _clean_optional_text(raw_seg, seg_label)
         if text:
@@ -218,12 +255,16 @@ def compose_character_prompt(
         if isinstance(raw_props, (str, bytes)) or not isinstance(raw_props, Sequence):
             raise ValueError("profile.asymmetric_props must be a list of {side, text} mappings")
         for idx, prop in enumerate(raw_props):
+            prop_label = f"profile.asymmetric_props[{idx}]"
             resolved_prop = resolve_asymmetric_prop(
                 prop,
                 camera_azimuth_deg,
                 occlusion_dot=occlusion_dot,
-                label=f"profile.asymmetric_props[{idx}]",
+                label=prop_label,
             )
+            pass_scope = prop.get("pass_scope", "both") if "pass_scope" in prop else "both"
+            if clean_pass != "full" and pass_scope not in {"both", clean_pass}:
+                continue
             if resolved_prop:
                 segments.append(resolved_prop.strip(" ,"))
 
@@ -264,6 +305,13 @@ def cli(argv: list[str] | None = None) -> int:
         help="Optional hood posture state",
     )
     parser.add_argument("--scene-has-candle", action="store_true")
+    parser.add_argument(
+        "--pass",
+        dest="prompt_pass",
+        choices=("full", "pass1", "pass2"),
+        default="full",
+        help="Prompt pass mode (full, pass1, pass2)",
+    )
     args = parser.parse_args(argv)
 
     try:
@@ -281,6 +329,7 @@ def cli(argv: list[str] | None = None) -> int:
         style_prefix=args.style_prefix,
         hood_state=args.hood_state,
         scene_has_candle=args.scene_has_candle,
+        prompt_pass=args.prompt_pass,
     )
     print(prompt)
     return 0

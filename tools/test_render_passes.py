@@ -244,6 +244,10 @@ class RenderPassesTests(unittest.TestCase):
                 depth_span=(0.5, 4.0),
             )
             self.assertNotIn("actors", no_meta)
+            self.assertNotIn("prop_masks", no_meta)
+            self.assertNotIn("prop_bboxes", no_meta)
+            self.assertNotIn("prop_masks", no_meta["sha256"])
+
             with_meta = render_passes.pass_receipt(
                 blend_path=out / "s.blend",
                 out_dir=out,
@@ -257,6 +261,64 @@ class RenderPassesTests(unittest.TestCase):
                 with_meta["actors"],
                 {"Hero": {"camera_azimuth_deg": 38.0, "head_bbox": [20, 10, 60, 50]}},
             )
+
+            plume_mask = out / "mask_prop_Plume.png"
+            plume_mask.write_bytes(b"plume-mask-bytes")
+            with_props = render_passes.pass_receipt(
+                blend_path=out / "s.blend",
+                out_dir=out,
+                actors=["Hero"],
+                width=128,
+                height=128,
+                depth_span=(0.5, 4.0),
+                prop_masks={"Plume": plume_mask},
+                prop_bboxes={"Plume": [70, 12, 105, 44]},
+            )
+            self.assertEqual(with_props["prop_masks"], {"Plume": str(plume_mask)})
+            self.assertEqual(with_props["prop_bboxes"], {"Plume": [70, 12, 105, 44]})
+            self.assertEqual(
+                with_props["sha256"]["prop_masks"]["Plume"],
+                hashlib.sha256(b"plume-mask-bytes").hexdigest(),
+            )
+
+            with self.assertRaises(ValueError):
+                render_passes.pass_receipt(
+                    blend_path=out / "s.blend",
+                    out_dir=out,
+                    actors=["Hero"],
+                    width=128,
+                    height=128,
+                    depth_span=(0.5, 4.0),
+                    prop_bboxes={"Plume": [70, 12, 105, 44]},
+                )
+
+    def test_validate_props_and_prop_mask_filename(self):
+        self.assertEqual(render_passes.validate_props(None), ())
+        self.assertEqual(render_passes.validate_props([]), ())
+        self.assertEqual(render_passes.validate_props("Plume, Lantern"), ("Plume", "Lantern"))
+        self.assertEqual(render_passes.validate_props(["Plume", "Hat_Charm.001"]), ("Plume", "Hat_Charm.001"))
+        self.assertEqual(render_passes.prop_mask_filename("Plume"), "mask_prop_Plume.png")
+        self.assertEqual(render_passes.prop_mask_filename("Hat_Charm.001"), "mask_prop_Hat_Charm_001.png")
+
+        for bad in (
+            "",
+            "   ",
+            "Plume,",
+            "Plume, plume",
+            ["Plume", "PLUME"],
+            ["Hat-Plume", "Hat_Plume"],
+            "---",
+            "../evil",
+            "a/b",
+            "a\\b",
+            "a\x00b",
+            ".",
+            [123],
+            123,
+            b"Plume",
+        ):
+            with self.assertRaises(ValueError):
+                render_passes.validate_props(bad)  # type: ignore[arg-type]
 
     @unittest.skipUnless(_HAS_BPY, "Blender bpy required for real pass export integration test")
     def test_blender_export_passes_metadata_and_lineart_exclude(self):
@@ -396,3 +458,89 @@ class RenderPassesTests(unittest.TestCase):
             self.assertGreater(int((mask_excl[:, :, 0] > 0.5).sum()), 200)
             self.assertEqual(receipt_full["sha256"]["masks"]["Hero"], receipt_excl["sha256"]["masks"]["Hero"])
             self.assertGreater(float(lit_excl.max()), 0.2)
+
+            # Multi-lineset --lineart-exclude and --props Plume verification
+            bpy.ops.wm.open_mainfile(filepath=str(blend_path), load_ui=False, use_scripts=False)
+            vl = bpy.context.view_layer
+            fs = vl.freestyle_settings
+            if not fs.linesets:
+                fs.linesets.new("InkLines")
+            extra_col = bpy.data.collections.new("ExtraExcludeCol")
+            bpy.context.scene.collection.children.link(extra_col)
+            extra_ls = fs.linesets.new("ExtraLines")
+            extra_ls.select_silhouette = True
+            extra_ls.select_contour = True
+            extra_ls.select_by_collection = True
+            extra_ls.collection = extra_col
+            extra_ls.collection_negation = "EXCLUSIVE"
+            blend_multi = root / "test_shot_multi.blend"
+            bpy.ops.wm.save_as_mainfile(filepath=str(blend_multi))
+
+            out_props = root / "passes_props"
+            buf_props = io.StringIO()
+            with patch("sys.stdout", buf_props):
+                rc_props = render_passes.cli(
+                    [
+                        "--blend",
+                        str(blend_multi),
+                        "--out",
+                        str(out_props),
+                        "--actors",
+                        "Hero",
+                        "--width",
+                        "128",
+                        "--height",
+                        "128",
+                        "--lineart-exclude",
+                        "Feather",
+                        "--props",
+                        "Plume, MissingProp",
+                    ]
+                )
+            self.assertEqual(rc_props, 0)
+
+            # Both linesets were restored after render
+            restored_extra = bpy.context.view_layer.freestyle_settings.linesets["ExtraLines"]
+            self.assertTrue(restored_extra.select_by_collection)
+            self.assertEqual(restored_extra.collection_negation, "EXCLUSIVE")
+            self.assertEqual(restored_extra.collection.name, "ExtraExcludeCol")
+
+            # ExtraLines did NOT draw Freestyle lines on excluded Feather either
+            line_multi_excl = _load_rgb(out_props / "lineart.png")
+            ink_diff_multi = (line_full[:, :, 0] < 0.5) & (line_multi_excl[:, :, 0] > 0.8)
+            self.assertGreater(int(ink_diff_multi.sum()), 10)
+
+            # Prop mask, prop bbox, and SHA-256 receipt checks
+            receipt_props = json.loads((out_props / "passes.json").read_text(encoding="utf-8"))
+            plume_mask_path = (out_props / "mask_prop_Plume.png").resolve()
+            missing_mask_path = (out_props / "mask_prop_MissingProp.png").resolve()
+            self.assertTrue(plume_mask_path.is_file())
+            self.assertTrue(missing_mask_path.is_file())
+            self.assertEqual(
+                receipt_props["prop_masks"],
+                {
+                    "Plume": str(plume_mask_path),
+                    "MissingProp": str(missing_mask_path),
+                },
+            )
+            self.assertEqual(
+                receipt_props["sha256"]["prop_masks"]["Plume"],
+                hashlib.sha256(plume_mask_path.read_bytes()).hexdigest(),
+            )
+            self.assertEqual(
+                receipt_props["sha256"]["prop_masks"]["MissingProp"],
+                hashlib.sha256(missing_mask_path.read_bytes()).hexdigest(),
+            )
+            self.assertIsNone(receipt_props["prop_bboxes"]["MissingProp"])
+            plume_bbox = receipt_props["prop_bboxes"]["Plume"]
+            self.assertIsInstance(plume_bbox, list)
+            self.assertEqual(len(plume_bbox), 4)
+            px0, py0, px1, py1 = plume_bbox
+            self.assertTrue(0 <= px0 < px1 <= 128)
+            self.assertTrue(0 <= py0 < py1 <= 128)
+
+            plume_mask_rgb = _load_rgb(plume_mask_path)
+            plume_white_px = int((plume_mask_rgb[:, :, 0] > 0.5).sum())
+            hero_white_px = int((mask_excl[:, :, 0] > 0.5).sum())
+            self.assertGreater(plume_white_px, 20)
+            self.assertLess(plume_white_px, hero_white_px)

@@ -7,6 +7,7 @@ import json
 import math
 import os
 from pathlib import Path
+import re
 import sys
 import tempfile
 from typing import Any, Iterable, Mapping, Sequence
@@ -27,6 +28,28 @@ def _require_finite_number(value: Any, label: str) -> float:
     return number
 
 
+_NON_SLUG_RE = re.compile(r"[^A-Za-z0-9_]+")
+
+
+def _validate_safe_name(raw: Any, kind: str) -> str:
+    if not isinstance(raw, str):
+        raise ValueError(f"{kind} name must be a string, got {type(raw).__name__}")
+    name = raw.strip()
+    if not name:
+        raise ValueError(f"{kind} names must be non-empty")
+    if (
+        "/" in name
+        or "\\" in name
+        or "\x00" in name
+        or "\n" in name
+        or "\r" in name
+        or name in {".", ".."}
+        or ".." in name
+    ):
+        raise ValueError(f"{kind} name must be a safe single path segment: {name!r}")
+    return name
+
+
 def validate_actors(raw_actors: str | Sequence[str]) -> list[str]:
     """Validate and normalize actor names into a deduplicated ordered list."""
     if isinstance(raw_actors, str):
@@ -39,13 +62,7 @@ def validate_actors(raw_actors: str | Sequence[str]) -> list[str]:
     actors: list[str] = []
     seen: set[str] = set()
     for item in items:
-        if not isinstance(item, str):
-            raise ValueError(f"Actor name must be a string, got {type(item).__name__}")
-        actor = item.strip()
-        if not actor:
-            raise ValueError("Actor names must be non-empty")
-        if "/" in actor or "\\" in actor or "\x00" in actor or actor in {".", ".."} or ".." in actor:
-            raise ValueError(f"Actor name must be a safe single path segment: {actor!r}")
+        actor = _validate_safe_name(item, "Actor")
         folded = actor.casefold()
         if folded in seen:
             raise ValueError(f"Duplicate actor name: {actor!r}")
@@ -55,6 +72,50 @@ def validate_actors(raw_actors: str | Sequence[str]) -> list[str]:
     if not actors:
         raise ValueError("At least one actor name is required")
     return actors
+
+
+def prop_mask_filename(prop: str) -> str:
+    """Return the safe PNG mask filename for a prop mesh substring."""
+    clean = _validate_safe_name(prop, "Prop")
+    slug = _NON_SLUG_RE.sub("_", clean).strip("_")
+    if not slug:
+        raise ValueError(
+            f"Prop name must contain alphanumeric or underscore characters: {clean!r}"
+        )
+    return f"mask_prop_{slug}.png"
+
+
+def validate_props(raw_props: str | Sequence[str] | None) -> tuple[str, ...]:
+    """Validate and normalize optional prop mesh substrings into an ordered tuple."""
+    if raw_props is None:
+        return ()
+    if isinstance(raw_props, str):
+        items: list[Any] = raw_props.split(",")
+    elif isinstance(raw_props, Sequence) and not isinstance(raw_props, (bytes, bytearray)):
+        items = list(raw_props)
+        if not items:
+            return ()
+    else:
+        raise ValueError("props must be None, a comma-separated string, or a sequence of names")
+
+    props: list[str] = []
+    seen_names: set[str] = set()
+    seen_filenames: dict[str, str] = {}
+    for item in items:
+        prop = _validate_safe_name(item, "Prop")
+        folded = prop.casefold()
+        if folded in seen_names:
+            raise ValueError(f"Duplicate prop name: {prop!r}")
+        filename = prop_mask_filename(prop)
+        file_folded = filename.casefold()
+        if file_folded in seen_filenames:
+            raise ValueError(
+                f"Prop mask filename collision between {seen_filenames[file_folded]!r} and {prop!r}: {filename}"
+            )
+        seen_names.add(folded)
+        seen_filenames[file_folded] = prop
+        props.append(prop)
+    return tuple(props)
 
 
 def _normalize_xy(vec: Any, label: str) -> tuple[float, float]:
@@ -171,6 +232,22 @@ def sha256_file(path: Path) -> str:
     return digest.hexdigest()
 
 
+def _validate_bbox(raw_bbox: Any, width: int, height: int, label: str) -> list[int] | None:
+    if raw_bbox is None:
+        return None
+    if isinstance(raw_bbox, (str, bytes)) or not isinstance(raw_bbox, Sequence) or len(raw_bbox) != 4:
+        raise ValueError(f"{label} must be None or a 4-int [x0, y0, x1, y1] sequence")
+    x0 = _require_non_bool_int(raw_bbox[0], f"{label}[0]", minimum=0)
+    y0 = _require_non_bool_int(raw_bbox[1], f"{label}[1]", minimum=0)
+    x1 = _require_non_bool_int(raw_bbox[2], f"{label}[2]", minimum=0)
+    y1 = _require_non_bool_int(raw_bbox[3], f"{label}[3]", minimum=0)
+    if x0 >= x1 or x1 > width or y0 >= y1 or y1 > height:
+        raise ValueError(
+            f"{label} must satisfy 0 <= x0 < x1 <= {width} and 0 <= y0 < y1 <= {height}, got {[x0, y0, x1, y1]}"
+        )
+    return [x0, y0, x1, y1]
+
+
 def pass_receipt(
     blend_path: Path,
     out_dir: Path,
@@ -179,12 +256,16 @@ def pass_receipt(
     height: int,
     depth_span: Sequence[float],
     actor_metadata: Mapping[str, Mapping[str, Any]] | None = None,
+    prop_masks: Mapping[str, Path | str] | None = None,
+    prop_bboxes: Mapping[str, Sequence[int] | None] | None = None,
 ) -> dict[str, Any]:
     """Build and hash the passes.json receipt for a completed pass export."""
     clean_actors = validate_actors(actors)
     clean_width = _require_non_bool_int(width, "width", minimum=1)
     clean_height = _require_non_bool_int(height, "height", minimum=1)
     near, far = validate_depth_span(depth_span)
+    if prop_masks is None and prop_bboxes is not None:
+        raise ValueError("prop_bboxes requires prop_masks")
 
     lit_path = out_dir / "lit.png"
     depth_path = out_dir / "depth.png"
@@ -212,6 +293,33 @@ def pass_receipt(
             raise ValueError("actor_metadata must be a mapping")
         receipt["actors"] = {
             str(actor): dict(meta) for actor, meta in actor_metadata.items()
+        }
+    if prop_masks is not None:
+        if not isinstance(prop_masks, Mapping):
+            raise ValueError("prop_masks must be a mapping")
+        clean_props = validate_props(list(prop_masks.keys()))
+        if prop_bboxes is not None and not isinstance(prop_bboxes, Mapping):
+            raise ValueError("prop_bboxes must be a mapping")
+        resolved_prop_masks: dict[str, Path] = {}
+        for prop in clean_props:
+            raw_path = prop_masks[prop]
+            if not isinstance(raw_path, (str, Path)) or not str(raw_path).strip():
+                raise ValueError(f"prop_masks[{prop!r}] must be a non-empty path")
+            resolved_prop_masks[prop] = Path(raw_path)
+        receipt["prop_masks"] = {
+            prop: str(path) for prop, path in resolved_prop_masks.items()
+        }
+        receipt["prop_bboxes"] = {
+            prop: _validate_bbox(
+                prop_bboxes.get(prop) if prop_bboxes is not None else None,
+                clean_width,
+                clean_height,
+                f"prop_bboxes[{prop!r}]",
+            )
+            for prop in clean_props
+        }
+        receipt["sha256"]["prop_masks"] = {
+            prop: sha256_file(path) for prop, path in resolved_prop_masks.items()
         }
     return receipt
 
@@ -259,8 +367,9 @@ def export_passes(
     height: int = 688,
     depth_span: Sequence[float] | None = None,
     lineart_exclude: str | Sequence[str] | None = None,
+    props: str | Sequence[str] | None = None,
 ) -> dict[str, Any]:
-    """Render Lit, Depth, Freestyle Line Art, and Per-Actor Mask passes via Blender."""
+    """Render Lit, Depth, Freestyle Line Art, and Per-Actor/Per-Prop Mask passes via Blender."""
     import bpy
     from bpy_extras.object_utils import world_to_camera_view
     from mathutils import Vector
@@ -270,6 +379,7 @@ def export_passes(
     clean_height = _require_non_bool_int(height, "height", minimum=1)
     explicit_span = validate_depth_span(depth_span) if depth_span is not None else None
     exclude_patterns = validate_lineart_exclude(lineart_exclude)
+    clean_props = validate_props(props)
 
     def emission_material(name: str, rgba: tuple[float, float, float, float]) -> Any:
         mat = bpy.data.materials.new(name)
@@ -345,7 +455,48 @@ def export_passes(
     scene.render.use_border = False
     scene.render.use_compositing = False
 
-    def compute_actor_metadata(scene: Any) -> dict[str, dict[str, Any]]:
+    def _project_eval_mesh_bounds(
+        eval_obj: Any,
+        eval_mesh: Any,
+        bounds: list[float],
+        min_z: float | None = None,
+    ) -> bool:
+        found = False
+        obj_mw = eval_obj.matrix_world
+        for vert in eval_mesh.vertices:
+            wpt = obj_mw @ vert.co
+            if min_z is not None and float(wpt.z) < min_z:
+                continue
+            ndc = world_to_camera_view(scene, scene.camera, wpt)
+            if float(ndc.z) <= 1e-4:
+                continue
+            px = float(ndc.x) * float(clean_width)
+            py = (1.0 - float(ndc.y)) * float(clean_height)
+            if px < bounds[0]:
+                bounds[0] = px
+            if py < bounds[1]:
+                bounds[1] = py
+            if px > bounds[2]:
+                bounds[2] = px
+            if py > bounds[3]:
+                bounds[3] = py
+            found = True
+        return found
+
+    def _clamp_pixel_bbox(bounds: list[float], found: bool) -> list[int] | None:
+        if not found:
+            return None
+        x0 = max(0, min(clean_width, int(math.floor(bounds[0]))))
+        y0 = max(0, min(clean_height, int(math.floor(bounds[1]))))
+        x1 = max(0, min(clean_width, int(math.ceil(bounds[2]))))
+        y1 = max(0, min(clean_height, int(math.ceil(bounds[3]))))
+        if x1 > x0 and y1 > y0:
+            return [x0, y0, x1, y1]
+        return None
+
+    def compute_scene_metadata(
+        scene: Any,
+    ) -> tuple[dict[str, dict[str, Any]], dict[str, list[int] | None]]:
         bpy.context.view_layer.update()
         depsgraph = bpy.context.evaluated_depsgraph_get()
         actor_armatures: dict[str, Any] = {}
@@ -432,10 +583,7 @@ def export_passes(
                 neck_z = float((arm_mw @ head_pb.head).z) if head_pb is not None else None
 
             head_bones = head_descendant_bone_names(armature)
-            min_px = float("inf")
-            min_py = float("inf")
-            max_px = float("-inf")
-            max_py = float("-inf")
+            bounds = [float("inf"), float("inf"), float("-inf"), float("-inf")]
             found_pt = False
 
             for obj in scene.objects:
@@ -447,45 +595,44 @@ def export_passes(
                 eval_obj = obj.evaluated_get(depsgraph)
                 eval_mesh = eval_obj.to_mesh()
                 try:
-                    obj_mw = eval_obj.matrix_world
-                    for vert in eval_mesh.vertices:
-                        wpt = obj_mw @ vert.co
-                        if not head_attached and neck_z is not None and float(wpt.z) < neck_z:
-                            continue
-                        ndc = world_to_camera_view(scene, scene.camera, wpt)
-                        if float(ndc.z) <= 1e-4:
-                            continue
-                        px = float(ndc.x) * float(clean_width)
-                        py = (1.0 - float(ndc.y)) * float(clean_height)
-                        if px < min_px:
-                            min_px = px
-                        if px > max_px:
-                            max_px = px
-                        if py < min_py:
-                            min_py = py
-                        if py > max_py:
-                            max_py = py
+                    if _project_eval_mesh_bounds(
+                        eval_obj,
+                        eval_mesh,
+                        bounds,
+                        min_z=None if head_attached else neck_z,
+                    ):
                         found_pt = True
                 finally:
                     eval_obj.to_mesh_clear()
 
-            head_bbox: list[int] | None = None
-            if found_pt:
-                x0 = max(0, min(clean_width, int(math.floor(min_px))))
-                y0 = max(0, min(clean_height, int(math.floor(min_py))))
-                x1 = max(0, min(clean_width, int(math.ceil(max_px))))
-                y1 = max(0, min(clean_height, int(math.ceil(max_py))))
-                if x1 > x0 and y1 > y0:
-                    head_bbox = [x0, y0, x1, y1]
-
             metadata[actor] = {
                 "camera_azimuth_deg": az_deg,
-                "head_bbox": head_bbox,
+                "head_bbox": _clamp_pixel_bbox(bounds, found_pt),
             }
-        return metadata
+
+        prop_bboxes: dict[str, list[int] | None] = {}
+        for prop in clean_props:
+            folded_prop = prop.casefold()
+            bounds = [float("inf"), float("inf"), float("-inf"), float("-inf")]
+            found_pt = False
+            for obj in scene.objects:
+                if obj.type != "MESH" or obj.hide_render:
+                    continue
+                if folded_prop not in obj.name.casefold():
+                    continue
+                eval_obj = obj.evaluated_get(depsgraph)
+                eval_mesh = eval_obj.to_mesh()
+                try:
+                    if _project_eval_mesh_bounds(eval_obj, eval_mesh, bounds):
+                        found_pt = True
+                finally:
+                    eval_obj.to_mesh_clear()
+            prop_bboxes[prop] = _clamp_pixel_bbox(bounds, found_pt)
+
+        return metadata, prop_bboxes
 
     actor_set = set(clean_actors)
-    actor_metadata = compute_actor_metadata(scene)
+    actor_metadata, prop_bboxes = compute_scene_metadata(scene)
     near, far = (
         explicit_span
         if explicit_span is not None
@@ -543,9 +690,15 @@ def export_passes(
     ls.linestyle.thickness = 1.6
     scene.render.filepath = str(out_dir / "lineart.png")
     if exclude_patterns:
-        prev_select_by_collection = ls.select_by_collection
-        prev_collection = ls.collection
-        prev_negation = ls.collection_negation
+        saved_linesets = [
+            (
+                lineset,
+                lineset.select_by_collection,
+                lineset.collection,
+                lineset.collection_negation,
+            )
+            for lineset in fs.linesets
+        ]
         include_col = bpy.data.collections.new("RenderPassesFreestyleInclude")
         folded_patterns = tuple(pat.casefold() for pat in exclude_patterns)
         for obj in scene.objects:
@@ -556,19 +709,21 @@ def export_passes(
                 continue
             include_col.objects.link(obj)
         try:
-            ls.select_by_collection = True
-            ls.collection_negation = "INCLUSIVE"
-            ls.collection = include_col
+            for lineset, _, _, _ in saved_linesets:
+                lineset.select_by_collection = True
+                lineset.collection_negation = "INCLUSIVE"
+                lineset.collection = include_col
             bpy.ops.render.render(write_still=True)
         finally:
-            ls.select_by_collection = prev_select_by_collection
-            ls.collection_negation = prev_negation
-            ls.collection = prev_collection
+            for lineset, prev_select, prev_col, prev_neg in saved_linesets:
+                lineset.select_by_collection = prev_select
+                lineset.collection_negation = prev_neg
+                lineset.collection = prev_col
             bpy.data.collections.remove(include_col)
     else:
         bpy.ops.render.render(write_still=True)
 
-    # 4. Per-actor segmentation masks (white actor on pure black)
+    # 4. Per-actor and per-prop segmentation masks (white subject on pure black)
     scene.render.use_freestyle = False
     vl.use_freestyle = False
     vl.material_override = None
@@ -590,6 +745,21 @@ def export_passes(
         scene.render.filepath = str(out_dir / f"mask_{actor}.png")
         bpy.ops.render.render(write_still=True)
 
+    prop_mask_paths: dict[str, Path] | None = None
+    if clean_props:
+        prop_mask_paths = {}
+        for prop in clean_props:
+            folded_prop = prop.casefold()
+            for obj in mesh_owners:
+                matches_prop = not obj.hide_render and folded_prop in obj.name.casefold()
+                mat = white_mat if matches_prop else black_mat
+                obj.data.materials.clear()
+                obj.data.materials.append(mat)
+            mask_path = out_dir / prop_mask_filename(prop)
+            scene.render.filepath = str(mask_path)
+            bpy.ops.render.render(write_still=True)
+            prop_mask_paths[prop] = mask_path
+
     receipt = pass_receipt(
         blend_path=blend_path,
         out_dir=out_dir,
@@ -598,6 +768,8 @@ def export_passes(
         height=clean_height,
         depth_span=(near, far),
         actor_metadata=actor_metadata,
+        prop_masks=prop_mask_paths,
+        prop_bboxes=prop_bboxes if prop_mask_paths is not None else None,
     )
     _atomic_write_text(
         out_dir / "passes.json",
@@ -625,9 +797,15 @@ def cli(argv: list[str] | None = None) -> int:
         default=None,
         help="Comma-separated mesh name substrings excluded from Freestyle lineart.png only",
     )
+    parser.add_argument(
+        "--props",
+        default=None,
+        help="Comma-separated prop mesh name substrings to mask and project into passes.json",
+    )
     args = parser.parse_args(argv)
     actors = validate_actors(args.actors)
     lineart_exclude = validate_lineart_exclude(args.lineart_exclude)
+    props = validate_props(args.props)
     receipt = export_passes(
         blend_path=args.blend,
         out_dir=args.out,
@@ -636,6 +814,7 @@ def cli(argv: list[str] | None = None) -> int:
         height=args.height,
         depth_span=args.depth_span,
         lineart_exclude=lineart_exclude or None,
+        props=props or None,
     )
     print(json.dumps(receipt, indent=2))
     return 0
