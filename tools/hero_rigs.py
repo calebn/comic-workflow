@@ -455,6 +455,46 @@ def _validate_attachment(raw: Any, label: str) -> dict[str, Any]:
         hood = data.get("hood", False)
         if not isinstance(hood, bool):
             raise ValueError(f"{label}.hood must be a boolean")
+        hood_up = data.get("hood_up", False)
+        if not isinstance(hood_up, bool):
+            raise ValueError(f"{label}.hood_up must be a boolean")
+        if hood_up and not hood:
+            raise ValueError(f"{label}.hood_up requires hood=True")
+        raw_hood_clearance = data.get("hood_clearance")
+        raw_hood_overhang = data.get("hood_overhang")
+        if not hood_up:
+            if raw_hood_clearance is not None:
+                raise ValueError(f"{label}.hood_clearance requires hood_up=True")
+            if raw_hood_overhang is not None:
+                raise ValueError(f"{label}.hood_overhang requires hood_up=True")
+        hood_clearance = (
+            None
+            if not hood_up
+            else (
+                0.032
+                if raw_hood_clearance is None
+                else _require_finite_number(
+                    raw_hood_clearance,
+                    f"{label}.hood_clearance",
+                    minimum=0.015,
+                    maximum=0.08,
+                )
+            )
+        )
+        hood_overhang = (
+            None
+            if not hood_up
+            else (
+                0.035
+                if raw_hood_overhang is None
+                else _require_finite_number(
+                    raw_hood_overhang,
+                    f"{label}.hood_overhang",
+                    minimum=0.0,
+                    maximum=0.09,
+                )
+            )
+        )
         wrap_front = data.get("wrap_front", False)
         if not isinstance(wrap_front, bool):
             raise ValueError(f"{label}.wrap_front must be a boolean")
@@ -521,6 +561,9 @@ def _validate_attachment(raw: Any, label: str) -> dict[str, Any]:
                 maximum=0.2,
             ),
             "hood": hood,
+            "hood_up": hood_up,
+            "hood_clearance": hood_clearance,
+            "hood_overhang": hood_overhang,
             "wrap_front": wrap_front,
             "yoke_depth": yoke_depth,
             "shoulder_drop": shoulder_drop,
@@ -1699,12 +1742,326 @@ def _create_bmesh_object(name: str, bm: Any, collection: Any) -> Any:
     return obj
 
 
+def _measure_head_world_bounds(
+    rig: Any,
+    neck_base: Any,
+    *,
+    body: Any = None,
+    hair_objs: Sequence[Any] = (),
+) -> tuple[float, float, float, float, float, float, list[Any], list[Any]]:
+    """Measure world-space head, ear, hair, and neck/shoulder vertices via depsgraph."""
+    import bpy
+    from mathutils import Vector
+
+    head_origin = _bone_world_head(
+        rig, "head", fallback=neck_base + Vector((0.0, -0.035, 0.11))
+    )
+    head_tail = _bone_world_tail(
+        rig, "head", fallback=head_origin + Vector((0.0, 0.01, 0.16))
+    )
+
+    depsgraph = bpy.context.evaluated_depsgraph_get()
+    head_pts: list[Any] = []
+    skirt_pts: list[Any] = []
+    for obj in (body, *hair_objs):
+        if obj is None or getattr(obj, "type", None) != "MESH" or getattr(obj, "hide_render", False):
+            continue
+        eval_obj = obj.evaluated_get(depsgraph)
+        eval_mesh = eval_obj.to_mesh()
+        try:
+            mw = eval_obj.matrix_world
+            for vert in eval_mesh.vertices:
+                pt = mw @ vert.co
+                if pt.z >= neck_base.z:
+                    head_pts.append(pt)
+                elif pt.z >= neck_base.z - 0.055:
+                    skirt_pts.append(pt)
+        finally:
+            eval_obj.to_mesh_clear()
+
+    head_cx = float(neck_base.x)
+    if head_pts:
+        max_head_x = max(abs(pt.x - head_cx) for pt in head_pts)
+        min_y = min(pt.y for pt in head_pts)
+        max_y = max(pt.y for pt in head_pts)
+        max_z = max(pt.z for pt in head_pts)
+    else:
+        max_head_x = 0.105
+        min_y = float(head_origin.y) - 0.125
+        max_y = float(head_origin.y) + 0.105
+        max_z = max(float(head_tail.z) + 0.015, float(neck_base.z) + 0.27)
+
+    skirt_max_x = max((abs(pt.x - head_cx) for pt in skirt_pts), default=0.16)
+    return head_cx, max_head_x, min_y, max_y, max_z, skirt_max_x, head_pts, skirt_pts
+
+
+def _build_raised_hood_mesh(
+    hood_name: str,
+    rig: Any,
+    spec: Mapping[str, Any],
+    collection: Any,
+    *,
+    body: Any = None,
+    hair_objs: Sequence[Any] = (),
+) -> Any:
+    """Build a generous draped medieval ranger cowl parented to the head bone."""
+    import bmesh
+    from mathutils import Vector
+    from mathutils.kdtree import KDTree
+
+    head_bone = _resolve_rig_bone(rig, "head")
+    neck_base = _bone_world_head(
+        rig, "neck01", fallback=_bone_world_tail(rig, "spine01", _bone_world_head(rig, head_bone))
+    )
+    head_origin = _bone_world_head(
+        rig, head_bone, fallback=neck_base + Vector((0.0, -0.035, 0.11))
+    )
+
+    (
+        head_cx,
+        max_head_x,
+        min_y,
+        max_y,
+        max_z,
+        skirt_max_x,
+        head_pts,
+        skirt_pts,
+    ) = _measure_head_world_bounds(rig, neck_base, body=body, hair_objs=hair_objs)
+
+    hood_clearance = (
+        float(spec["hood_clearance"])
+        if spec.get("hood_clearance") is not None
+        else 0.032
+    )
+    hood_overhang = (
+        float(spec["hood_overhang"])
+        if spec.get("hood_overhang") is not None
+        else 0.035
+    )
+    fold_amp = float(spec.get("fold_amplitude", 0.008))
+    trim_rgba = spec.get("trim_rgba")
+    has_trim = trim_rgba is not None
+
+    head_cy = 0.5 * (min_y + max_y)
+    z_skirt = float(neck_base.z) - 0.035
+    z_crown = max_z + hood_clearance + 0.024
+    z_brow = max_z + hood_clearance + 0.006
+    z_back_peak = max_z + hood_clearance - 0.012
+    y_brow = min_y - hood_overhang
+    y_back_peak = max_y + hood_clearance + 0.072
+    y_back_hem = max(max_y + hood_clearance + 0.030, float(neck_base.y) + 0.145)
+
+    rx_skirt = max(skirt_max_x + hood_clearance + 0.025, 0.235)
+    rx_head = max_head_x + hood_clearance + 0.014
+
+    n_half = 16
+    n_u = 2 * n_half
+    n_v = 20
+
+    def _rim_point(v: float, side_sign: float) -> Any:
+        if v <= 0.30:
+            s = _smoothstep(0.0, 0.30, v)
+            x = side_sign * (0.095 + (rx_head * 0.78 - 0.095) * s)
+            y = (float(neck_base.y) - 0.128) + ((min_y + 0.042) - (float(neck_base.y) - 0.128)) * s
+            z = z_skirt + (float(head_origin.z) - z_skirt) * s
+        else:
+            t = (v - 0.30) / 0.70
+            arch_x = math.cos(t * math.pi * 0.5) ** 0.72
+            x = side_sign * (rx_head * 0.78) * arch_x
+            s_y = _smoothstep(0.30, 1.0, v)
+            y = (min_y + 0.042) + (y_brow - (min_y + 0.042)) * s_y
+            s_z = math.sin(t * math.pi * 0.5) ** 0.85
+            z = float(head_origin.z) + (z_brow - float(head_origin.z)) * s_z
+        return Vector((head_cx + x, y, z))
+
+    def _back_point(v: float) -> Any:
+        if v <= 0.28:
+            s = _smoothstep(0.0, 0.28, v)
+            y = y_back_hem + (max_y + hood_clearance + 0.042 - y_back_hem) * s
+            z = z_skirt + (float(head_origin.z) + 0.02 - z_skirt) * s
+        else:
+            t = (v - 0.28) / 0.72
+            s = _smoothstep(0.28, 1.0, v)
+            droop_bulge = 0.022 * (math.sin(t * math.pi) ** 0.8)
+            y = (
+                (max_y + hood_clearance + 0.042)
+                + (y_back_peak - (max_y + hood_clearance + 0.042)) * s
+                + droop_bulge
+            )
+            z = (float(head_origin.z) + 0.02) + (
+                z_back_peak - (float(head_origin.z) + 0.02)
+            ) * (math.sin(t * math.pi * 0.5) ** 0.85)
+        return Vector((head_cx, y, z))
+
+    spine_pts: list[Any] = []
+    for k in range(n_half + 1):
+        tau = k / n_half
+        y = y_brow + (y_back_peak - y_brow) * tau
+        crown_arch = math.sin(tau * math.pi)
+        z = (
+            z_brow * (1.0 - tau)
+            + z_back_peak * tau
+            + (z_crown - 0.5 * (z_brow + z_back_peak)) * (crown_arch ** 0.85)
+        )
+        spine_pts.append(Vector((head_cx, y, z)))
+
+    grid_pts: list[list[Any]] = []
+    for j in range(n_v):
+        v = j / n_v
+        if v <= 0.28:
+            s = _smoothstep(0.0, 0.28, v)
+            rx_v = rx_skirt + (rx_head - rx_skirt) * s
+        else:
+            t = (v - 0.28) / 0.72
+            rx_v = rx_head * (math.cos(t * math.pi * 0.5) ** 0.62)
+
+        p_back = _back_point(v)
+        row: list[Any] = []
+        for i in range(n_u + 1):
+            u = -1.0 + 2.0 * (i / n_u)
+            side = -1.0 if u < 0.0 else (1.0 if u > 0.0 else 0.0)
+            au = abs(u)
+            p_rim = _rim_point(v, side if side != 0.0 else 1.0)
+
+            side_x = head_cx + side * rx_v * math.sin(au * math.pi * 0.66)
+            blend_rim_x = au ** 3.2
+            x = side_x * (1.0 - blend_rim_x) + p_rim.x * blend_rim_x
+
+            y_blend = 0.5 * (1.0 - math.cos(au * math.pi))
+            y = p_back.y * (1.0 - y_blend) + p_rim.y * y_blend
+            y += -0.015 * math.sin(au * math.pi) * math.sin(v * math.pi)
+
+            z = p_back.z * (1.0 - y_blend) + p_rim.z * y_blend
+            if v > 0.28:
+                t_up = (v - 0.28) / 0.72
+                z += 0.018 * math.sin(t_up * math.pi) * (1.0 - au * 0.4)
+
+            if fold_amp > 0.0:
+                fold = (
+                    fold_amp
+                    * (0.65 + 0.35 * (1.0 - v))
+                    * math.sin(v * math.pi)
+                    * (0.5 + 0.5 * math.cos(4.0 * math.pi * u))
+                )
+                rad = Vector((x - head_cx, y - head_cy, 0.0))
+                if rad.length > 1e-5:
+                    rad.normalize()
+                    x += rad.x * fold
+                    y += rad.y * fold
+
+            row.append(Vector((x, y, z)))
+        grid_pts.append(row)
+
+    all_body_pts = head_pts + skirt_pts
+    if all_body_pts:
+        kd = KDTree(len(all_body_pts))
+        for idx, pt in enumerate(all_body_pts):
+            kd.insert(pt, idx)
+        kd.balance()
+        for row_idx, pts_list in enumerate([*grid_pts, spine_pts]):
+            is_hem = row_idx == 0
+            for idx, pt in enumerate(pts_list):
+                co, _k, dist = kd.find(pt)
+                if dist < hood_clearance:
+                    push_dir = pt - co
+                    if is_hem and push_dir.z < 0.0:
+                        push_dir.z = 0.0
+                    if push_dir.length < 1e-5:
+                        push_dir = Vector(
+                            (pt.x - head_cx, pt.y - head_cy, max(0.0, pt.z - float(neck_base.z)))
+                        )
+                        if push_dir.length < 1e-5:
+                            push_dir = Vector((0.0, 0.0, 1.0))
+                    push_dir.normalize()
+                    if is_hem:
+                        horiz_dist = math.hypot(pt.x - co.x, pt.y - co.y)
+                        target_r = max(hood_clearance + 0.002, horiz_dist + 0.002)
+                        xy_dir = Vector((push_dir.x, push_dir.y, 0.0))
+                        if xy_dir.length < 1e-5:
+                            xy_dir = Vector((pt.x - head_cx, pt.y - head_cy, 0.0))
+                        if xy_dir.length > 1e-5:
+                            xy_dir.normalize()
+                            pts_list[idx] = Vector(
+                                (co.x + xy_dir.x * target_r, co.y + xy_dir.y * target_r, pt.z)
+                            )
+                    else:
+                        pts_list[idx] = co + push_dir * (hood_clearance + 0.002)
+
+    bm = bmesh.new()
+    bm_grid = [[bm.verts.new(p) for p in row] for row in grid_pts]
+    bm_spine = [bm.verts.new(p) for p in spine_pts]
+
+    for j in range(n_v - 1):
+        for i in range(n_u):
+            face = bm.faces.new(
+                (bm_grid[j][i], bm_grid[j + 1][i], bm_grid[j + 1][i + 1], bm_grid[j][i + 1])
+            )
+            if has_trim and (i == 0 or i == n_u - 1):
+                face.material_index = 2
+
+    for i in range(n_half):
+        face = bm.faces.new(
+            (bm_grid[n_v - 1][i], bm_spine[i], bm_spine[i + 1], bm_grid[n_v - 1][i + 1])
+        )
+        if has_trim and i == 0:
+            face.material_index = 2
+
+    for i in range(n_half, n_u):
+        k0 = n_u - i
+        k1 = n_u - (i + 1)
+        face = bm.faces.new(
+            (bm_grid[n_v - 1][i], bm_spine[k0], bm_spine[k1], bm_grid[n_v - 1][i + 1])
+        )
+        if has_trim and i == n_u - 1:
+            face.material_index = 2
+
+    bmesh.ops.recalc_face_normals(bm, faces=bm.faces)
+    center_ref = Vector((head_cx, head_cy, float(head_origin.z) + 0.04))
+    outward_score = 0.0
+    for face in bm.faces:
+        face.normal_update()
+        outward_score += face.normal.dot(face.calc_center_median() - center_ref)
+    if outward_score < 0.0:
+        bmesh.ops.reverse_faces(bm, faces=bm.faces)
+
+    hood_obj = _create_bmesh_object(hood_name, bm, collection)
+
+    base_rgba = spec["rgba"]
+    lining_rgba = [
+        float(base_rgba[0]) * 0.38,
+        float(base_rgba[1]) * 0.38,
+        float(base_rgba[2]) * 0.38,
+        float(base_rgba[3]),
+    ]
+    hood_obj.data.materials.append(
+        _make_matte_material(f"{hood_name}_mat", base_rgba, roughness=0.86)
+    )
+    hood_obj.data.materials.append(
+        _make_matte_material(f"{hood_name}_lining_mat", lining_rgba, roughness=0.95)
+    )
+    if has_trim:
+        hood_obj.data.materials.append(
+            _make_matte_material(f"{hood_name}_trim_mat", trim_rgba, roughness=0.82)
+        )
+
+    solidify = hood_obj.modifiers.new("HoodThickness", "SOLIDIFY")
+    solidify.thickness = 0.006
+    solidify.offset = 1.0
+    solidify.material_offset = 1
+
+    _parent_to_bone(hood_obj, rig, head_bone)
+    return hood_obj
+
+
 def _build_cloak_mesh(
     name: str,
     rig: Any,
     bone_name: str,
     spec: Mapping[str, Any],
     collection: Any,
+    *,
+    body: Any = None,
+    hair_objs: Sequence[Any] = (),
 ) -> Any:
     import bmesh
     from mathutils import Vector
@@ -1719,6 +2076,7 @@ def _build_cloak_mesh(
     width = spec["width"]
     collar_height = spec["collar_height"]
     hood = spec["hood"]
+    hood_up = bool(spec.get("hood_up", False))
     wrap_front = spec.get("wrap_front", False)
     yoke_depth = float(spec.get("yoke_depth", 0.19))
     clasp_rgba = spec.get("clasp_rgba")
@@ -1768,7 +2126,7 @@ def _build_cloak_mesh(
                 y = neck_y + back_shift + (ry + pleat) * sin_t
 
                 # Optional lowered cowl/hood bulge folded behind the nape.
-                if hood and v <= 0.22 and abs(u) <= 0.48:
+                if hood and not hood_up and v <= 0.22 and abs(u) <= 0.48:
                     u_env = math.cos((abs(u) / 0.48) * math.pi * 0.5) ** 1.4
                     v_env = math.sin((v / 0.22) * math.pi)
                     bulge = u_env * v_env
@@ -1804,6 +2162,15 @@ def _build_cloak_mesh(
         solidify.offset = 1.0
 
         _parent_to_bone(obj, rig, resolved_bone)
+        if hood_up:
+            _build_raised_hood_mesh(
+                f"{name}_hood",
+                rig,
+                spec,
+                collection,
+                body=body,
+                hair_objs=hair_objs,
+            )
         return obj
 
     # wrap_front=True: clean back cape + full 360-degree draped shoulder-mantle yoke + optional clasp.
@@ -1853,7 +2220,7 @@ def _build_cloak_mesh(
             x = neck_x + (rx + pleat * 0.4) * cos_t
             y = neck_y + back_shift + (ry + pleat) * sin_t
 
-            if hood and v <= 0.22 and abs(u) <= 0.48:
+            if hood and not hood_up and v <= 0.22 and abs(u) <= 0.48:
                 u_env = math.cos((abs(u) / 0.48) * math.pi * 0.5) ** 1.4
                 v_env = math.sin((v / 0.22) * math.pi)
                 bulge = u_env * v_env
@@ -1985,6 +2352,15 @@ def _build_cloak_mesh(
         obj.data.materials.append(clasp_mat)
 
     _parent_to_bone(obj, rig, resolved_bone)
+    if hood_up:
+        _build_raised_hood_mesh(
+            f"{name}_hood",
+            rig,
+            spec,
+            collection,
+            body=body,
+            hair_objs=hair_objs,
+        )
     return obj
 
 
@@ -4074,12 +4450,14 @@ def build_hero_blend(
     _attach_part("eyebrows", "Eyebrows", hero_spec["eyebrows"], suffix="eyebrows", target_col=base_col)
     if hero_spec.get("eyelashes") is not None:
         _attach_part("eyelashes", "Eyelashes", hero_spec["eyelashes"], suffix="eyelashes", target_col=base_col)
+    hair_objs: list[Any] = []
     if hero_spec.get("hair") is not None:
         hair_obj = _attach_part("hair", "Hair", hero_spec["hair"], suffix="hair", target_col=base_col)
         if hero_spec["hair"].get("tuck_ears"):
             _tuck_hair_behind_ears(hair_obj, rig)
         if hero_spec["hair"].get("sweep_back"):
             _sweep_hair_off_forehead(hair_obj, rig)
+        hair_objs.append(hair_obj)
 
     for idx, c_spec in enumerate(hero_spec["clothes"]):
         _attach_part(
@@ -4105,7 +4483,15 @@ def build_hero_blend(
         att_name = f"{clean_actor}_{att['name']}"
         target_col = layer_cols[att["layer"]]
         if att_type == "cloak":
-            _build_cloak_mesh(att_name, rig, att["bone"], att, target_col)
+            _build_cloak_mesh(
+                att_name,
+                rig,
+                att["bone"],
+                att,
+                target_col,
+                body=bm,
+                hair_objs=hair_objs,
+            )
         elif att_type == "collar":
             _build_collar_mesh(att_name, rig, att["bone"], att, target_col)
         elif att_type == "tail":

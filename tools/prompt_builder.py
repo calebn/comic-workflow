@@ -31,7 +31,10 @@ _VALID_ANATOMICAL_SIDES = frozenset({"L", "R"})
 _HOOD_STATE_PHRASES: dict[str, str] = {
     "none": "",
     "lowered": "lowered hood folded behind the neck, bareheaded",
-    "raised": "hood raised over the head",
+    "raised": (
+        "wide loose draped hood pulled up over the crown with a deep shadowed "
+        "front opening framing the face cleanly inside the smooth unbroken outer hood fabric"
+    ),
 }
 _CANDLELIGHT_RE = re.compile(r"\bcandle[- ]?(?:light|lit)\b", re.IGNORECASE)
 

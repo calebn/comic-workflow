@@ -195,6 +195,9 @@ class HeroRigsValidationTests(unittest.TestCase):
         self.assertEqual(by_name["Cloak"]["bone"], "spine01")
         self.assertEqual(by_name["Cloak"]["layer"], "outerwear")
         self.assertTrue(by_name["Cloak"]["hood"])
+        self.assertFalse(by_name["Cloak"]["hood_up"])
+        self.assertIsNone(by_name["Cloak"]["hood_clearance"])
+        self.assertIsNone(by_name["Cloak"]["hood_overhang"])
         self.assertTrue(by_name["Cloak"]["wrap_front"])
         self.assertEqual(by_name["Cloak"]["yoke_depth"], 0.19)
         self.assertEqual(by_name["Cloak"]["shoulder_drop"], 0.095)
@@ -383,6 +386,20 @@ class HeroRigsValidationTests(unittest.TestCase):
             [{"name": "p", "type": "blend", "blend_path": "a.blend", "offset": [1.0, 2.0]}],
             [{"name": "p", "type": "blend", "blend_path": "a.blend", "rotation_deg": [0.0, float("inf"), 0.0]}],
             [{"name": "c", "type": "cloak", "hood": "yes", "rgba": [1, 1, 1, 1]}],
+            [{"name": "c", "type": "cloak", "hood_up": "yes", "rgba": [1, 1, 1, 1]}],
+            [{"name": "c", "type": "cloak", "hood_up": 1, "hood": True, "rgba": [1, 1, 1, 1]}],
+            [{"name": "c", "type": "cloak", "hood_up": True, "rgba": [1, 1, 1, 1]}],
+            [{"name": "c", "type": "cloak", "hood": False, "hood_up": True, "rgba": [1, 1, 1, 1]}],
+            [{"name": "c", "type": "cloak", "hood": True, "hood_clearance": 0.032, "rgba": [1, 1, 1, 1]}],
+            [{"name": "c", "type": "cloak", "hood": True, "hood_overhang": 0.035, "rgba": [1, 1, 1, 1]}],
+            [{"name": "c", "type": "cloak", "hood": True, "hood_up": True, "hood_clearance": 0.014, "rgba": [1, 1, 1, 1]}],
+            [{"name": "c", "type": "cloak", "hood": True, "hood_up": True, "hood_clearance": 0.081, "rgba": [1, 1, 1, 1]}],
+            [{"name": "c", "type": "cloak", "hood": True, "hood_up": True, "hood_clearance": True, "rgba": [1, 1, 1, 1]}],
+            [{"name": "c", "type": "cloak", "hood": True, "hood_up": True, "hood_clearance": float("nan"), "rgba": [1, 1, 1, 1]}],
+            [{"name": "c", "type": "cloak", "hood": True, "hood_up": True, "hood_overhang": -0.001, "rgba": [1, 1, 1, 1]}],
+            [{"name": "c", "type": "cloak", "hood": True, "hood_up": True, "hood_overhang": 0.091, "rgba": [1, 1, 1, 1]}],
+            [{"name": "c", "type": "cloak", "hood": True, "hood_up": True, "hood_overhang": True, "rgba": [1, 1, 1, 1]}],
+            [{"name": "c", "type": "cloak", "hood": True, "hood_up": True, "hood_overhang": float("inf"), "rgba": [1, 1, 1, 1]}],
             [{"name": "c", "type": "cloak", "wrap_front": 1, "rgba": [1, 1, 1, 1]}],
             [{"name": "c", "type": "cloak", "yoke_depth": 0.19, "rgba": [1, 1, 1, 1]}],
             [{"name": "c", "type": "cloak", "wrap_front": False, "yoke_depth": 0.19, "rgba": [1, 1, 1, 1]}],
@@ -3052,3 +3069,231 @@ class HeroRigsLookupAndHelperTests(unittest.TestCase):
                     self.assertLess(max_ratio, 2.2)
                 finally:
                     bpy.ops.wm.read_factory_settings(use_empty=True)
+
+    def test_cloak_hood_up_validation_and_bounds(self):
+        with self.assertRaisesRegex(ValueError, "hood_up requires hood=True"):
+            hero_rigs.validate_hero_spec(
+                _minimal_spec(
+                    Elf=_minimal_hero(
+                        attachments=[
+                            {
+                                "name": "Cloak",
+                                "type": "cloak",
+                                "hood": False,
+                                "hood_up": True,
+                                "rgba": [0.1, 0.2, 0.1, 1.0],
+                            }
+                        ]
+                    )
+                )
+            )
+
+        spec = hero_rigs.validate_hero_spec(
+            _minimal_spec(
+                Elf=_minimal_hero(
+                    attachments=[
+                        {
+                            "name": "CloakMin",
+                            "type": "cloak",
+                            "hood": True,
+                            "hood_up": True,
+                            "hood_clearance": 0.015,
+                            "hood_overhang": 0.0,
+                            "rgba": [0.1, 0.2, 0.1, 1.0],
+                        },
+                        {
+                            "name": "CloakMax",
+                            "type": "cloak",
+                            "hood": True,
+                            "hood_up": True,
+                            "hood_clearance": 0.08,
+                            "hood_overhang": 0.09,
+                            "wrap_front": True,
+                            "rgba": [0.1, 0.2, 0.1, 1.0],
+                        },
+                    ]
+                )
+            )
+        )["heroes"]["Elf"]
+        by_name = {att["name"]: att for att in spec["attachments"]}
+        self.assertTrue(by_name["CloakMin"]["hood_up"])
+        self.assertEqual(by_name["CloakMin"]["hood_clearance"], 0.015)
+        self.assertEqual(by_name["CloakMin"]["hood_overhang"], 0.0)
+        self.assertTrue(by_name["CloakMax"]["hood_up"])
+        self.assertEqual(by_name["CloakMax"]["hood_clearance"], 0.08)
+        self.assertEqual(by_name["CloakMax"]["hood_overhang"], 0.09)
+
+    @unittest.skipUnless(
+        _HAS_BPY and (hero_rigs.DEFAULT_MPFB_ASSETS_ROOT / "data").is_dir(),
+        "requires Blender bpy and local MPFB2 assets",
+    )
+    def test_real_mpfb2_raised_hood_elf_ear_clearance(self):
+        bpy = _REAL_BPY
+        import bmesh
+        from mathutils.bvhtree import BVHTree
+
+        def build_world_eval_bvh(mesh_obj):
+            deps = bpy.context.evaluated_depsgraph_get()
+            eval_obj = mesh_obj.evaluated_get(deps)
+            eval_mesh = eval_obj.to_mesh()
+            try:
+                mw = eval_obj.matrix_world
+                verts = [mw @ v.co for v in eval_mesh.vertices]
+                polys = [list(p.vertices) for p in eval_mesh.polygons]
+                return BVHTree.FromPolygons(verts, polys), verts
+            finally:
+                eval_obj.to_mesh_clear()
+
+        elf_targets = {
+            "ears/l-ear-shape-pointed": 1.0,
+            "ears/r-ear-shape-pointed": 1.0,
+            "ears/l-ear-scale-incr": 1.0,
+            "ears/r-ear-scale-incr": 1.0,
+            "ears/l-ear-wing-incr": 1.0,
+            "ears/r-ear-wing-incr": 1.0,
+            "ears/l-ear-scale-depth-incr": 1.0,
+            "ears/r-ear-scale-depth-incr": 1.0,
+        }
+        cloak_rgba = [0.10, 0.18, 0.12, 1.0]
+        trim_rgba = [0.58, 0.44, 0.18, 1.0]
+
+        with TemporaryDirectory() as tmp:
+            raised_spec = hero_rigs.validate_hero_spec(
+                _minimal_spec(
+                    Aethel=_minimal_hero(
+                        height_meters=1.70,
+                        macro={"gender": 0.0, "age": 0.25},
+                        targets=elf_targets,
+                        hair={
+                            "asset": "short02",
+                            "rgba": [0.42, 0.16, 0.06, 1.0],
+                            "tuck_ears": True,
+                            "sweep_back": True,
+                        },
+                        attachments=[
+                            {
+                                "name": "RangerCloak",
+                                "type": "cloak",
+                                "hood": True,
+                                "hood_up": True,
+                                "wrap_front": True,
+                                "rgba": cloak_rgba,
+                                "trim_rgba": trim_rgba,
+                            }
+                        ],
+                    )
+                )
+            )["heroes"]["Aethel"]
+            try:
+                hero_rigs.build_hero_blend("Aethel", raised_spec, Path(tmp) / "raised")
+                rig = bpy.data.objects["MPFB_Aethel"]
+                body = bpy.data.objects["MPFB_Aethel_body"]
+                hair = bpy.data.objects["MPFB_Aethel_body.short02"]
+                cloak = bpy.data.objects["Aethel_RangerCloak"]
+                hood = bpy.data.objects["Aethel_RangerCloak_hood"]
+
+                self.assertEqual(hood.type, "MESH")
+                self.assertIs(hood.parent, rig)
+                self.assertEqual(hood.parent_type, "BONE")
+                self.assertEqual(hood.parent_bone, "head")
+                self.assertEqual(list(hood.users_collection), list(cloak.users_collection))
+
+                sol = next((m for m in hood.modifiers if m.type == "SOLIDIFY"), None)
+                self.assertIsNotNone(sol)
+                self.assertAlmostEqual(sol.thickness, 0.006, places=5)
+                self.assertAlmostEqual(sol.offset, 1.0, places=5)
+                self.assertEqual(sol.material_offset, 1)
+
+                self.assertEqual(len(hood.data.materials), 3)
+                outer_bsdf = hood.data.materials[0].node_tree.nodes.get("Principled BSDF")
+                lining_bsdf = hood.data.materials[1].node_tree.nodes.get("Principled BSDF")
+                trim_bsdf = hood.data.materials[2].node_tree.nodes.get("Principled BSDF")
+                self.assertAlmostEqual(outer_bsdf.inputs["Roughness"].default_value, 0.86, places=4)
+                self.assertAlmostEqual(lining_bsdf.inputs["Roughness"].default_value, 0.95, places=4)
+                self.assertAlmostEqual(trim_bsdf.inputs["Roughness"].default_value, 0.82, places=4)
+                for idx in range(3):
+                    self.assertAlmostEqual(
+                        lining_bsdf.inputs["Base Color"].default_value[idx],
+                        cloak_rgba[idx] * 0.38,
+                        places=4,
+                    )
+
+                body_bvh, body_verts = build_world_eval_bvh(body)
+                hair_bvh, _ = build_world_eval_bvh(hair)
+                hood_bvh, hood_verts = build_world_eval_bvh(hood)
+                self.assertEqual(hood_bvh.overlap(body_bvh), [])
+                self.assertEqual(hood_bvh.overlap(hair_bvh), [])
+
+                deps = bpy.context.evaluated_depsgraph_get()
+                eval_hood = hood.evaluated_get(deps)
+                eval_mesh = eval_hood.to_mesh()
+                try:
+                    bm_check = bmesh.new()
+                    bm_check.from_mesh(eval_mesh)
+                    non_manifold = sum(1 for e in bm_check.edges if not e.is_manifold)
+                    bm_check.free()
+                    self.assertEqual(non_manifold, 0)
+                    slot_counts = [
+                        sum(1 for p in eval_mesh.polygons if p.material_index == idx)
+                        for idx in range(3)
+                    ]
+                    self.assertTrue(all(c > 0 for c in slot_counts), f"slot_counts={slot_counts}")
+                finally:
+                    eval_hood.to_mesh_clear()
+
+                neck_base = hero_rigs._bone_world_head(rig, "neck01")
+                head_above = [p for p in body_verts if p.z >= neck_base.z]
+                max_head_x = max(abs(p.x - neck_base.x) for p in head_above)
+                ear_pts = [p for p in head_above if abs(p.x - neck_base.x) > 0.09]
+                self.assertTrue(ear_pts)
+                min_ear_clearance = min((hv - ev).length for ev in ear_pts for hv in hood_verts)
+                self.assertGreaterEqual(min_ear_clearance, 0.025)
+
+                ear_z_min = min(p.z for p in ear_pts) - 0.01
+                ear_z_max = max(p.z for p in ear_pts) + 0.01
+                hood_ear_band_x = max(
+                    abs(p.x - neck_base.x) for p in hood_verts if ear_z_min <= p.z <= ear_z_max
+                )
+                self.assertGreaterEqual(hood_ear_band_x - max_head_x, 0.025)
+                self.assertLessEqual(min(p.z for p in hood_verts), neck_base.z - 0.032)
+
+                raised_cape_max_y = max(
+                    (cloak.matrix_world @ v.co).y
+                    for v in cloak.data.vertices
+                    if (cloak.matrix_world @ v.co).z >= neck_base.z - 0.05
+                )
+
+                bpy.ops.wm.read_factory_settings(use_empty=True)
+                lowered_spec = hero_rigs.validate_hero_spec(
+                    _minimal_spec(
+                        AethelLowered=_minimal_hero(
+                            height_meters=1.70,
+                            macro={"gender": 0.0, "age": 0.25},
+                            targets=elf_targets,
+                            attachments=[
+                                {
+                                    "name": "RangerCloak",
+                                    "type": "cloak",
+                                    "hood": True,
+                                    "hood_up": False,
+                                    "wrap_front": True,
+                                    "rgba": cloak_rgba,
+                                }
+                            ],
+                        )
+                    )
+                )["heroes"]["AethelLowered"]
+                hero_rigs.build_hero_blend("AethelLowered", lowered_spec, Path(tmp) / "lowered")
+                self.assertNotIn("AethelLowered_RangerCloak_hood", bpy.data.objects)
+                lowered_cloak = bpy.data.objects["AethelLowered_RangerCloak"]
+                lowered_neck_z = hero_rigs._bone_world_head(
+                    bpy.data.objects["MPFB_AethelLowered"], "neck01"
+                ).z
+                lowered_cape_max_y = max(
+                    (lowered_cloak.matrix_world @ v.co).y
+                    for v in lowered_cloak.data.vertices
+                    if (lowered_cloak.matrix_world @ v.co).z >= lowered_neck_z - 0.05
+                )
+                self.assertLess(raised_cape_max_y, lowered_cape_max_y - 0.02)
+            finally:
+                bpy.ops.wm.read_factory_settings(use_empty=True)

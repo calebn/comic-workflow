@@ -198,7 +198,12 @@ class PromptBuilderTests(unittest.TestCase):
             camera_azimuth_deg=38.0,
             hood_state="raised",
         )
-        self.assertTrue(raised.endswith("hood raised over the head"))
+        self.assertTrue(
+            raised.endswith(
+                "wide loose draped hood pulled up over the crown with a deep shadowed "
+                "front opening framing the face cleanly inside the smooth unbroken outer hood fabric"
+            )
+        )
 
         for bad_hood in ("up", "down", "", None, True, 1):
             with self.assertRaises(ValueError):
