@@ -906,7 +906,22 @@ def compile_panel(
     if prop_entries:
         ink_spec_dict["props"] = prop_entries
 
-    ink_panel.validate_panel_spec(ink_spec_dict, base_dir=manifest_path.parent)
+    validated = ink_panel.validate_panel_spec(ink_spec_dict, base_dir=manifest_path.parent)
+    if validated.passes_manifest is not None:
+        ink_spec_dict["passes_manifest"] = str(validated.passes_manifest)
+    if validated.style_lora is not None and isinstance(ink_spec_dict.get("style_lora"), dict):
+        ink_spec_dict["style_lora"]["path"] = str(validated.style_lora.path)
+    for actor_obj, actor_dict in zip(validated.actors, ink_spec_dict["actors"]):
+        if actor_obj.character_lora is not None and isinstance(
+            actor_dict.get("character_lora"), dict
+        ):
+            actor_dict["character_lora"]["path"] = str(actor_obj.character_lora.path)
+    if validated.props and isinstance(ink_spec_dict.get("props"), list):
+        for prop_obj, prop_dict in zip(validated.props, ink_spec_dict["props"]):
+            if prop_obj.character_lora is not None and isinstance(
+                prop_dict.get("character_lora"), dict
+            ):
+                prop_dict["character_lora"]["path"] = str(prop_obj.character_lora.path)
     invariants_dict = _build_invariants(
         shot=shot,
         actor_contexts=actor_contexts,
@@ -919,12 +934,13 @@ def compile_panel(
 def _resolve_relative_path(raw_path: str, *, primary_dir: Path, fallback_dir: Path) -> str:
     candidate = Path(raw_path).expanduser()
     if candidate.is_absolute():
-        return str(candidate)
-    if (fallback_dir / candidate).is_file():
-        return raw_path
+        return str(candidate.resolve())
     resolved_primary = (primary_dir / candidate).resolve()
     if resolved_primary.is_file():
         return str(resolved_primary)
+    resolved_fallback = (fallback_dir / candidate).resolve()
+    if resolved_fallback.is_file():
+        return str(resolved_fallback)
     return raw_path
 
 

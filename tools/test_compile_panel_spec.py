@@ -224,7 +224,7 @@ class CompilePanelSpecTests(unittest.TestCase):
             garrik_p2, krustus_p2 = ink_spec["actors"]
             self.assertIn("garrik_char", garrik_p2["prompt"])
             self.assertIn("dwarf", garrik_p2["prompt"])
-            self.assertEqual(garrik_p2["character_lora"]["path"], str(garrik_lora))
+            self.assertEqual(garrik_p2["character_lora"]["path"], str(garrik_lora.resolve()))
             self.assertEqual(garrik_p2["character_lora"]["scale"], 0.92)
             self.assertTrue(garrik_p2["use_3d_head_bbox"])
             self.assertEqual(garrik_p2["style_scale"], 0.50)
@@ -539,6 +539,119 @@ class CompilePanelSpecTests(unittest.TestCase):
                 written_inv["rig_states"]["Regnor"],
                 {"hood_up": False, "hood_state": "lowered"},
             )
+
+    def test_cross_dir_output_resolves_canonical_paths_and_primary_beats_fallback(self):
+        with TemporaryDirectory() as tmp:
+            root = Path(tmp)
+            passes_dir = root / "passes"
+            passes_path = _write_passes_fixture(
+                passes_dir,
+                actors={"Hero": {"camera_azimuth_deg": 0.0, "head_bbox": [80, 20, 140, 80]}},
+            )
+            passes_style = passes_dir / "style.safetensors"
+            passes_hero = passes_dir / "hero.safetensors"
+            passes_style.write_bytes(b"passes-style")
+            passes_hero.write_bytes(b"passes-hero")
+
+            shot_payload = {
+                "panel_id": "S07-001",
+                "scene_setting": "moonlit courtyard",
+                "style_lora": {"path": "style.safetensors", "scale": 1.0},
+                "actors": [{"name": "Hero", "angle_label": "front bust"}],
+            }
+            profiles_payload = {
+                "Hero": {
+                    "trigger": "hero_char",
+                    "lora_path": "hero.safetensors",
+                    "appearance": "weathered courier",
+                    "wardrobe": "dark wool cloak",
+                }
+            }
+
+            # 1. All inputs in passes/ and --out-spec in compiled/ elsewhere -> ink_panel.load_spec_file succeeds.
+            shot_in_passes = passes_dir / "shot.json"
+            profiles_in_passes = passes_dir / "profiles.json"
+            shot_in_passes.write_text(json.dumps(shot_payload), encoding="utf-8")
+            profiles_in_passes.write_text(json.dumps(profiles_payload), encoding="utf-8")
+
+            compiled_dir = root / "compiled"
+            out_spec = compiled_dir / "panel_ink.json"
+            out_inv = compiled_dir / "invariants.json"
+            buf = io.StringIO()
+            with redirect_stdout(buf):
+                rc = compile_panel_spec.cli(
+                    [
+                        "--shot",
+                        str(shot_in_passes),
+                        "--profiles",
+                        str(profiles_in_passes),
+                        "--passes-manifest",
+                        str(passes_path),
+                        "--out-spec",
+                        str(out_spec),
+                        "--out-invariants",
+                        str(out_inv),
+                    ]
+                )
+            self.assertEqual(rc, 0)
+            loaded = ink_panel.load_spec_file(out_spec)
+            assert loaded.style_lora is not None
+            self.assertEqual(loaded.style_lora.path, passes_style.resolve())
+            assert loaded.actors[0].character_lora is not None
+            self.assertEqual(loaded.actors[0].character_lora.path, passes_hero.resolve())
+            self.assertEqual(loaded.passes_manifest, passes_path.resolve())
+
+            # 2. Direct Python API compile_panel also writes canonical resolved paths back into ink_spec.
+            direct_spec, _ = compile_panel_spec.compile_panel(
+                shot_payload,
+                profiles_payload,
+                passes_path,
+            )
+            self.assertEqual(direct_spec["style_lora"]["path"], str(passes_style.resolve()))
+            self.assertEqual(
+                direct_spec["actors"][0]["character_lora"]["path"],
+                str(passes_hero.resolve()),
+            )
+            self.assertEqual(direct_spec["passes_manifest"], str(passes_path.resolve()))
+            direct_out = compiled_dir / "direct_panel_ink.json"
+            direct_out.write_text(json.dumps(direct_spec, indent=2), encoding="utf-8")
+            self.assertEqual(ink_panel.load_spec_file(direct_out).style_lora.path, passes_style.resolve())  # type: ignore[union-attr]
+
+            # 3. When both primary_dir (configs/) and fallback_dir (passes/) have same filename, primary_dir wins!
+            configs_dir = root / "configs"
+            configs_dir.mkdir()
+            primary_style = configs_dir / "style.safetensors"
+            primary_hero = configs_dir / "hero.safetensors"
+            primary_style.write_bytes(b"primary-style")
+            primary_hero.write_bytes(b"primary-hero")
+            shot_in_configs = configs_dir / "shot.json"
+            profiles_in_configs = configs_dir / "profiles.json"
+            shot_in_configs.write_text(json.dumps(shot_payload), encoding="utf-8")
+            profiles_in_configs.write_text(json.dumps(profiles_payload), encoding="utf-8")
+
+            out_primary_spec = compiled_dir / "primary_panel_ink.json"
+            out_primary_inv = compiled_dir / "primary_invariants.json"
+            with redirect_stdout(io.StringIO()):
+                rc_primary = compile_panel_spec.cli(
+                    [
+                        "--shot",
+                        str(shot_in_configs),
+                        "--profiles",
+                        str(profiles_in_configs),
+                        "--passes-manifest",
+                        str(passes_path),
+                        "--out-spec",
+                        str(out_primary_spec),
+                        "--out-invariants",
+                        str(out_primary_inv),
+                    ]
+                )
+            self.assertEqual(rc_primary, 0)
+            loaded_primary = ink_panel.load_spec_file(out_primary_spec)
+            assert loaded_primary.style_lora is not None
+            self.assertEqual(loaded_primary.style_lora.path, primary_style.resolve())
+            assert loaded_primary.actors[0].character_lora is not None
+            self.assertEqual(loaded_primary.actors[0].character_lora.path, primary_hero.resolve())
 
 
 if __name__ == "__main__":

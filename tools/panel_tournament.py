@@ -767,6 +767,7 @@ def run_tournament(
         else:
             assert clean_judge_argv is not None
             judgment_path = seed_dir / "judgment.json"
+            judgment_path.unlink(missing_ok=True)
             judge_cmd = [
                 *clean_judge_argv,
                 "--image",

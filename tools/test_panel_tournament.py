@@ -577,6 +577,49 @@ class PanelTournamentTests(unittest.TestCase):
                 )
             self.assertEqual(rc_fail, 2)
 
+    def test_stale_judgment_json_unlinked_before_judge_cmd(self):
+        with TemporaryDirectory() as tmp:
+            root = Path(tmp)
+            spec_path, invariants_path = _write_panel_fixture(root / "panel")
+            out_dir = root / "out"
+            seed42_dir = out_dir / "seed_42"
+            seed42_dir.mkdir(parents=True, exist_ok=True)
+            (seed42_dir / "final_composite.png").write_bytes(_make_png(64, 64))
+
+            stale_judgment = seed42_dir / "judgment.json"
+            inv_data = json.loads(invariants_path.read_text(encoding="utf-8"))
+            stale_judgment.write_text(
+                json.dumps({"checks": {c["id"]: True for c in inv_data["checks"]}}),
+                encoding="utf-8",
+            )
+
+            noop_judge = root / "noop_judge.py"
+            noop_judge.write_text(
+                "\n".join(
+                    [
+                        "import argparse, pathlib",
+                        "p = argparse.ArgumentParser()",
+                        "p.add_argument('--image', required=True)",
+                        "p.add_argument('--invariants', required=True)",
+                        "p.add_argument('--out', required=True)",
+                        "a = p.parse_args()",
+                        "assert not pathlib.Path(a.out).exists(), 'stale judgment.json was not unlinked before judge_cmd'",
+                    ]
+                ),
+                encoding="utf-8",
+            )
+
+            with self.assertRaisesRegex(ValueError, "Judge command did not produce judgment file"):
+                panel_tournament.run_tournament(
+                    spec_path,
+                    invariants_path,
+                    out_dir,
+                    seeds=[42],
+                    judge_argv=[sys.executable, "-B", str(noop_judge)],
+                    skip_render=True,
+                )
+            self.assertFalse(stale_judgment.exists())
+
 
 if __name__ == "__main__":
     unittest.main()

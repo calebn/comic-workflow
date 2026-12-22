@@ -313,12 +313,17 @@ class RenderPassesTests(unittest.TestCase):
             "a\\b",
             "a\x00b",
             ".",
+            ".hidden",
+            [".hidden"],
             [123],
             123,
             b"Plume",
         ):
             with self.assertRaises(ValueError):
                 render_passes.validate_props(bad)  # type: ignore[arg-type]
+
+        with self.assertRaises(ValueError):
+            render_passes.validate_props([".hidden"])
 
     @unittest.skipUnless(_HAS_BPY, "Blender bpy required for real pass export integration test")
     def test_blender_export_passes_metadata_and_lineart_exclude(self):
@@ -441,12 +446,16 @@ class RenderPassesTests(unittest.TestCase):
 
             def _load_rgb(path: Path) -> "np.ndarray":
                 img = bpy.data.images.load(str(path), check_existing=False)
-                arr = np.array(img.pixels[:], dtype=np.float32).reshape(128, 128, 4)
-                # Flip Y because Blender Image.pixels is bottom-up
-                return np.flipud(arr[:, :, :3])
+                try:
+                    arr = np.array(img.pixels[:], dtype=np.float32).reshape(128, 128, 4)
+                    # Flip Y because Blender Image.pixels is bottom-up
+                    return np.flipud(arr[:, :, :3])
+                finally:
+                    bpy.data.images.remove(img)
 
             line_full = _load_rgb(out_full / "lineart.png")
             line_excl = _load_rgb(out_excl / "lineart.png")
+            mask_full = _load_rgb(out_full / "mask_Hero.png")
             mask_excl = _load_rgb(out_excl / "mask_Hero.png")
             lit_excl = _load_rgb(out_excl / "lit.png")
 
@@ -456,7 +465,12 @@ class RenderPassesTests(unittest.TestCase):
             self.assertGreater(int(ink_diff.sum()), 10)
             # Those same pixels (or adjacent interior) remain lit and masked in mask_Hero.png!
             self.assertGreater(int((mask_excl[:, :, 0] > 0.5).sum()), 200)
-            self.assertEqual(receipt_full["sha256"]["masks"]["Hero"], receipt_excl["sha256"]["masks"]["Hero"])
+            # Compare decoded pixels (ignoring PNG tEXt Date timestamp chunks across sequential renders)
+            self.assertTrue(np.array_equal(mask_full, mask_excl))
+            self.assertEqual(
+                receipt_excl["sha256"]["masks"]["Hero"],
+                render_passes.sha256_file(out_excl / "mask_Hero.png"),
+            )
             self.assertGreater(float(lit_excl.max()), 0.2)
 
             # Multi-lineset --lineart-exclude and --props Plume verification

@@ -45,6 +45,7 @@ def _validate_safe_name(raw: Any, kind: str) -> str:
         or "\r" in name
         or name in {".", ".."}
         or ".." in name
+        or name.startswith(".")
     ):
         raise ValueError(f"{kind} name must be a safe single path segment: {name!r}")
     return name

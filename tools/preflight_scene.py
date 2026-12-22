@@ -254,7 +254,7 @@ def evaluate_contacts(
 
 
 def evaluate_collisions(
-    overlap_counts: Mapping[str, int],
+    overlap_counts: Mapping[str, int | None],
     pairs: Sequence[CollisionPair],
 ) -> list[PreflightFinding]:
     """Evaluate measured BVH polygon overlap counts against collision pair limits."""
@@ -273,7 +273,20 @@ def evaluate_collisions(
                 )
             )
             continue
-        count = _require_non_bool_int(overlap_counts[key], f"overlap_counts[{key!r}]", minimum=0)
+        raw_count = overlap_counts[key]
+        if raw_count is None:
+            findings.append(
+                PreflightFinding(
+                    code="collision_missing",
+                    severity="error",
+                    subject=key,
+                    detail=f"Missing renderable mesh geometry for collision pair {key}",
+                    measured=None,
+                    limit=float(pair.max_overlaps),
+                )
+            )
+            continue
+        count = _require_non_bool_int(raw_count, f"overlap_counts[{key!r}]", minimum=0)
         if count > pair.max_overlaps:
             findings.append(
                 PreflightFinding(
@@ -307,6 +320,77 @@ def _lazy_import_numpy() -> Any:
     return np
 
 
+def _load_image_pil(
+    Image: Any,
+    np: Any,
+    cel_path: Path,
+    mask_path: Path,
+    prop_name: str,
+) -> tuple[Any, Any]:
+    with Image.open(cel_path) as raw_cel, Image.open(mask_path) as raw_mask:
+        cel_img = raw_cel.convert("RGB")
+        mask_img = raw_mask.convert("L")
+        if cel_img.size != mask_img.size:
+            raise ValueError(
+                f"cel_guide {cel_img.size} and prop mask {mask_img.size} dimensions differ for {prop_name!r}"
+            )
+        cel_arr = np.asarray(cel_img, dtype=np.float32)
+        mask_arr = np.asarray(mask_img, dtype=np.uint8) > 128
+        return cel_arr, mask_arr
+
+
+def _load_png_bpy(bpy: Any, np: Any, path: Path) -> tuple[tuple[int, int], Any]:
+    try:
+        img = bpy.data.images.load(str(path), check_existing=False)
+    except RuntimeError as exc:
+        raise ValueError(f"Failed to load PNG image via Blender: {path}: {exc}") from exc
+    try:
+        width = int(img.size[0])
+        height = int(img.size[1])
+        channels = int(img.channels)
+        if width <= 0 or height <= 0 or channels <= 0:
+            raise ValueError(f"Failed to decode PNG image via Blender: {path}")
+        raw_pixels = np.asarray(img.pixels[:], dtype=np.float32)
+        expected_len = width * height * channels
+        if raw_pixels.size != expected_len:
+            raise ValueError(
+                f"Unexpected pixel buffer length for {path}: {raw_pixels.size} != {expected_len}"
+            )
+        arr = raw_pixels.reshape((height, width, channels))
+        # Blender Image.pixels is bottom-up; flip vertically to top-down to match PIL.
+        arr = np.flipud(arr)
+        if channels >= 3:
+            rgb = arr[:, :, :3]
+        else:
+            rgb = np.repeat(arr[:, :, :1], 3, axis=2)
+        rgb_u8_float = np.rint(np.clip(rgb, 0.0, 1.0) * 255.0).astype(np.float32)
+        return (width, height), rgb_u8_float
+    finally:
+        bpy.data.images.remove(img)
+
+
+def _load_image_bpy(
+    bpy: Any,
+    np: Any,
+    cel_path: Path,
+    mask_path: Path,
+    prop_name: str,
+) -> tuple[Any, Any]:
+    cel_size, cel_arr = _load_png_bpy(bpy, np, cel_path)
+    mask_size, mask_rgb = _load_png_bpy(bpy, np, mask_path)
+    if cel_size != mask_size:
+        raise ValueError(
+            f"cel_guide {cel_size} and prop mask {mask_size} dimensions differ for {prop_name!r}"
+        )
+    mask_luma = (
+        0.299 * mask_rgb[:, :, 0]
+        + 0.587 * mask_rgb[:, :, 1]
+        + 0.114 * mask_rgb[:, :, 2]
+    )
+    mask_arr = np.rint(mask_luma).astype(np.uint8) > 128
+    return cel_arr, mask_arr
+
+
 def check_prop_guide_readability(
     cel_guide_path: Path,
     prop_mask_path: Path,
@@ -331,18 +415,19 @@ def check_prop_guide_readability(
     if not mask_path.is_file() or mask_path.stat().st_size == 0:
         raise ValueError(f"Missing or empty prop mask image: {mask_path}")
 
-    Image = _lazy_import_pil_image()
     np = _lazy_import_numpy()
-
-    with Image.open(cel_path) as raw_cel, Image.open(mask_path) as raw_mask:
-        cel_img = raw_cel.convert("RGB")
-        mask_img = raw_mask.convert("L")
-        if cel_img.size != mask_img.size:
+    try:
+        Image = _lazy_import_pil_image()
+    except ValueError:
+        try:
+            import bpy
+        except ModuleNotFoundError as exc:
             raise ValueError(
-                f"cel_guide {cel_img.size} and prop mask {mask_img.size} dimensions differ for {clean_prop!r}"
-            )
-        cel_arr = np.asarray(cel_img, dtype=np.float32)
-        mask_arr = np.asarray(mask_img, dtype=np.uint8) > 128
+                "Pillow (PIL) or Blender (bpy) is required for prop guide readability checks"
+            ) from exc
+        cel_arr, mask_arr = _load_image_bpy(bpy, np, cel_path, mask_path, clean_prop)
+    else:
+        cel_arr, mask_arr = _load_image_pil(Image, np, cel_path, mask_path, clean_prop)
 
     visible_px = int(mask_arr.sum())
     luma = 0.299 * cel_arr[:, :, 0] + 0.587 * cel_arr[:, :, 1] + 0.114 * cel_arr[:, :, 2]
@@ -473,8 +558,8 @@ def run_blender_preflight(
     prop_masks: Mapping[str, Path] | None = None,
 ) -> PreflightReport:
     """Open a .blend scene in Blender and run 3D contact, collision, and readability checks."""
-    import bmesh
     import bpy
+    import bmesh
     from mathutils.bvhtree import BVHTree
 
     resolved_blend = Path(blend_path).expanduser().resolve()
@@ -568,12 +653,22 @@ def run_blender_preflight(
         bvh_cache[obj.name] = tree
         return tree
 
-    overlap_counts: dict[str, int] = {}
+    overlap_counts: dict[str, int | None] = {}
     collision_checks: dict[str, Any] = {}
     for pair in spec.collisions:
         key = collision_key(pair)
         meshes_a = matching_meshes(pair.subject_a)
         meshes_b = matching_meshes(pair.subject_b)
+        if not meshes_a or not meshes_b:
+            overlap_counts[key] = None
+            collision_checks[key] = {
+                "overlaps": None,
+                "max_overlaps": pair.max_overlaps,
+                "meshes_a": [obj.name for obj in meshes_a],
+                "meshes_b": [obj.name for obj in meshes_b],
+                "status": "missing_subject",
+            }
+            continue
         overlaps = 0
         for obj_a in meshes_a:
             tree_a = world_bvh_for(obj_a)
@@ -635,6 +730,24 @@ def run_blender_preflight(
     return build_preflight_report(findings, checks)
 
 
+def _require_safe_manifest_key(raw: Any, manifest_path: Path) -> str:
+    if not isinstance(raw, str) or not raw.strip():
+        raise ValueError(f"{manifest_path}: prop_masks keys must be non-empty strings")
+    cleaned = raw.strip()
+    if (
+        "/" in cleaned
+        or "\\" in cleaned
+        or "\x00" in cleaned
+        or cleaned in {".", ".."}
+        or ".." in cleaned
+        or cleaned.startswith(".")
+    ):
+        raise ValueError(
+            f"{manifest_path}: prop_masks key must be a safe single path segment: {raw!r}"
+        )
+    return cleaned
+
+
 def _load_prop_masks_from_manifest(manifest_path: Path) -> dict[str, Path]:
     try:
         data = json.loads(manifest_path.read_text(encoding="utf-8"))
@@ -649,15 +762,26 @@ def _load_prop_masks_from_manifest(manifest_path: Path) -> dict[str, Path]:
         raise ValueError(f"{manifest_path}: prop_masks must be an object")
     base_dir = manifest_path.resolve().parent
     resolved: dict[str, Path] = {}
+    seen_keys: set[str] = set()
     for prop, raw_path in raw_masks.items():
-        if not isinstance(prop, str) or not prop.strip():
-            raise ValueError(f"{manifest_path}: prop_masks keys must be non-empty strings")
+        clean_prop = _require_safe_manifest_key(prop, manifest_path)
+        folded = clean_prop.casefold()
+        if folded in seen_keys:
+            raise ValueError(f"{manifest_path}: duplicate key in prop_masks: {clean_prop!r}")
+        seen_keys.add(folded)
         if not isinstance(raw_path, str) or not raw_path.strip():
-            raise ValueError(f"{manifest_path}: prop_masks[{prop!r}] must be a non-empty path")
-        path = Path(raw_path).expanduser()
+            raise ValueError(f"{manifest_path}: prop_masks[{clean_prop!r}] must be a non-empty path")
+        path = Path(raw_path.strip()).expanduser()
         if not path.is_absolute():
             path = base_dir / path
-        resolved[prop] = path
+        resolved_path = path.resolve()
+        try:
+            resolved_path.relative_to(base_dir)
+        except ValueError as exc:
+            raise ValueError(
+                f"{manifest_path}: prop_masks[{clean_prop!r}] escapes {base_dir}: {resolved_path}"
+            ) from exc
+        resolved[clean_prop] = resolved_path
     return resolved
 
 
