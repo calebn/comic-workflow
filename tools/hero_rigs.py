@@ -820,6 +820,144 @@ def _set_matte_material(
     return mat
 
 
+def _make_eye_material(
+    name: str,
+    iris_rgba: Sequence[float],
+    roughness: float = 0.08,
+    has_cornea_dome: bool = True,
+) -> Any:
+    """Build a UV-mapped sclera/iris/pupil/cornea shader for MPFB2 eyes."""
+    import bpy
+
+    mat = bpy.data.materials.new(name)
+    if not getattr(mat, "use_nodes", False):
+        mat.use_nodes = True
+    nt = mat.node_tree
+    nt.nodes.clear()
+
+    out = nt.nodes.new("ShaderNodeOutputMaterial")
+    tex = nt.nodes.new("ShaderNodeTexCoord")
+
+    # Radial UV distance from left (0.2929, 0.3053) and right (0.7060, 0.7065) iris centers
+    dist_l = nt.nodes.new("ShaderNodeVectorMath")
+    dist_l.operation = "DISTANCE"
+    dist_l.inputs[1].default_value = (0.2929, 0.3053, 0.0)
+    nt.links.new(tex.outputs["UV"], dist_l.inputs[0])
+
+    dist_r = nt.nodes.new("ShaderNodeVectorMath")
+    dist_r.operation = "DISTANCE"
+    dist_r.inputs[1].default_value = (0.7060, 0.7065, 0.0)
+    nt.links.new(tex.outputs["UV"], dist_r.inputs[0])
+
+    dist_min = nt.nodes.new("ShaderNodeMath")
+    dist_min.operation = "MINIMUM"
+    nt.links.new(dist_l.outputs["Value"], dist_min.inputs[0])
+    nt.links.new(dist_r.outputs["Value"], dist_min.inputs[1])
+
+    map_r = nt.nodes.new("ShaderNodeMapRange")
+    map_r.clamp = True
+    map_r.inputs["From Min"].default_value = 0.0
+    map_r.inputs["From Max"].default_value = 0.15
+    map_r.inputs["To Min"].default_value = 0.0
+    map_r.inputs["To Max"].default_value = 1.0
+    nt.links.new(dist_min.outputs["Value"], map_r.inputs["Value"])
+
+    r, g, b = (max(0.0, min(1.0, float(iris_rgba[i]))) for i in range(3))
+    rough = max(0.0, min(1.0, float(roughness)))
+    pupil_col = (0.01, 0.01, 0.01, 1.0)
+    iris_col = (r, g, b, 1.0)
+    limbal_col = (r * 0.25, g * 0.25, b * 0.25, 1.0)
+    sclera_col = (0.76, 0.75, 0.73, 1.0)
+
+    ramp = nt.nodes.new("ShaderNodeValToRGB")
+    cr = ramp.color_ramp
+    cr.interpolation = "LINEAR"
+    while len(cr.elements) > 2:
+        cr.elements.remove(cr.elements[-1])
+    cr.elements[0].position = 0.240
+    cr.elements[0].color = pupil_col
+    cr.elements[1].position = 0.267
+    cr.elements[1].color = iris_col
+
+    for pos, col in (
+        (0.587, iris_col),
+        (0.640, limbal_col),
+        (0.693, limbal_col),
+        (0.733, sclera_col),
+    ):
+        elem = cr.elements.new(pos)
+        elem.color = col
+    nt.links.new(map_r.outputs["Result"], ramp.inputs["Factor"])
+
+    bsdf = nt.nodes.new("ShaderNodeBsdfPrincipled")
+    nt.links.new(ramp.outputs["Color"], bsdf.inputs["Base Color"])
+
+    if not has_cornea_dome:
+        # Single-shell assets (e.g. low-poly) need glossy inner surface for catchlights
+        bsdf.inputs["Roughness"].default_value = max(0.01, rough)
+        if "Specular IOR Level" in bsdf.inputs:
+            bsdf.inputs["Specular IOR Level"].default_value = 0.5
+        nt.links.new(bsdf.outputs["BSDF"], out.inputs["Surface"])
+        return mat
+
+    # Soften inner eyeball specular so the sunken iris bowl does not mirror-clip area lights
+    bsdf.inputs["Roughness"].default_value = max(0.30, rough)
+    if "Specular IOR Level" in bsdf.inputs:
+        bsdf.inputs["Specular IOR Level"].default_value = 0.15
+
+    sep = nt.nodes.new("ShaderNodeSeparateXYZ")
+    nt.links.new(tex.outputs["UV"], sep.inputs["Vector"])
+
+    # Isolate high-poly outer cornea dome (UV island in u=[0.88, 0.99], v=[0.01, 0.12])
+    gt_u = nt.nodes.new("ShaderNodeMath")
+    gt_u.operation = "GREATER_THAN"
+    gt_u.inputs[1].default_value = 0.80
+    nt.links.new(sep.outputs["X"], gt_u.inputs[0])
+
+    lt_v = nt.nodes.new("ShaderNodeMath")
+    lt_v.operation = "LESS_THAN"
+    lt_v.inputs[1].default_value = 0.20
+    nt.links.new(sep.outputs["Y"], lt_v.inputs[0])
+
+    is_cornea = nt.nodes.new("ShaderNodeMath")
+    is_cornea.operation = "MULTIPLY"
+    nt.links.new(gt_u.outputs["Value"], is_cornea.inputs[0])
+    nt.links.new(lt_v.outputs["Value"], is_cornea.inputs[1])
+
+    transp = nt.nodes.new("ShaderNodeBsdfTransparent")
+    transp.inputs["Color"].default_value = (1.0, 1.0, 1.0, 1.0)
+    lw = nt.nodes.new("ShaderNodeLayerWeight")
+    lw.inputs["Blend"].default_value = 0.08
+    glossy = nt.nodes.new("ShaderNodeBsdfGlossy")
+    glossy.inputs["Color"].default_value = (1.0, 1.0, 1.0, 1.0)
+    glossy.inputs["Roughness"].default_value = max(0.01, min(0.06, rough * 0.5))
+
+    cornea_mix = nt.nodes.new("ShaderNodeMixShader")
+    nt.links.new(lw.outputs["Facing"], cornea_mix.inputs["Factor"])
+    nt.links.new(transp.outputs["BSDF"], cornea_mix.inputs[1])
+    nt.links.new(glossy.outputs["BSDF"], cornea_mix.inputs[2])
+
+    final_mix = nt.nodes.new("ShaderNodeMixShader")
+    nt.links.new(is_cornea.outputs["Value"], final_mix.inputs["Factor"])
+    nt.links.new(bsdf.outputs["BSDF"], final_mix.inputs[1])
+    nt.links.new(cornea_mix.outputs["Shader"], final_mix.inputs[2])
+    nt.links.new(final_mix.outputs["Shader"], out.inputs["Surface"])
+    return mat
+
+
+def _set_eye_material(
+    obj: Any,
+    name: str,
+    iris_rgba: Sequence[float],
+    roughness: float = 0.08,
+    has_cornea_dome: bool = True,
+) -> Any:
+    mat = _make_eye_material(name, iris_rgba, roughness, has_cornea_dome=has_cornea_dome)
+    obj.data.materials.clear()
+    obj.data.materials.append(mat)
+    return mat
+
+
 def _move_to_collection(obj: Any, target_collection: Any) -> None:
     if target_collection not in list(obj.users_collection):
         target_collection.objects.link(obj)
@@ -1908,12 +2046,21 @@ def build_hero_blend(
             disp.mid_level = 0.0
             if len(obj.modifiers) > 1:
                 obj.modifiers.move(len(obj.modifiers) - 1, 0)
-        _set_matte_material(
-            obj,
-            f"MPFB_{clean_actor}_{suffix}",
-            part_spec["rgba"],
-            part_spec["roughness"],
-        )
+        if category == "eyes":
+            _set_eye_material(
+                obj,
+                f"MPFB_{clean_actor}_{suffix}",
+                part_spec["rgba"],
+                part_spec["roughness"],
+                has_cornea_dome=(str(part_spec.get("asset", "")) == "high-poly"),
+            )
+        else:
+            _set_matte_material(
+                obj,
+                f"MPFB_{clean_actor}_{suffix}",
+                part_spec["rgba"],
+                part_spec["roughness"],
+            )
         _move_to_collection(obj, target_col)
         return obj
 

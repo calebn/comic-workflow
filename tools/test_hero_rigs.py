@@ -14,6 +14,14 @@ from unittest.mock import patch
 
 import hero_rigs
 
+try:
+    import bpy as _REAL_BPY  # type: ignore
+
+    _HAS_BPY = True
+except ImportError:
+    _REAL_BPY = None
+    _HAS_BPY = False
+
 
 def _minimal_hero(**overrides: object) -> dict[str, object]:
     hero: dict[str, object] = {
@@ -785,3 +793,419 @@ class HeroRigsLookupAndHelperTests(unittest.TestCase):
         self.assertIs(scene.world, prev_world)
         self.assertIs(scene.camera, prev_cam)
         self.assertEqual(len(removed_worlds), 1)
+
+    def test_make_and_set_eye_material_builds_uv_iris_sclera_pupil_and_cornea(self):
+        class FakeSocket:
+            def __init__(self, node, name, index):
+                self.node = node
+                self.name = name
+                self.index = index
+                self.default_value = None
+
+        class FakeSocketList(list):
+            def __getitem__(self, key):
+                if isinstance(key, str):
+                    for item in self:
+                        if item.name == key:
+                            return item
+                    raise KeyError(key)
+                return super().__getitem__(key)
+
+            def __contains__(self, key):
+                if isinstance(key, str):
+                    return any(item.name == key for item in self)
+                return super().__contains__(key)
+
+        class FakeColorRampElement:
+            def __init__(self, position):
+                self.position = position
+                self.color = None
+
+        class FakeColorRampElements(list):
+            def new(self, position):
+                elem = FakeColorRampElement(position)
+                self.append(elem)
+                self.sort(key=lambda e: e.position)
+                return elem
+
+            def remove(self, elem):
+                super().remove(elem)
+
+        node_socket_specs = {
+            "ShaderNodeOutputMaterial": (["Surface", "Volume", "Displacement", "Thickness"], []),
+            "ShaderNodeTexCoord": ([], ["Generated", "Normal", "UV", "Object", "Camera", "Window", "Reflection"]),
+            "ShaderNodeSeparateXYZ": (["Vector"], ["X", "Y", "Z"]),
+            "ShaderNodeMath": (["Value", "Value", "Value"], ["Value"]),
+            "ShaderNodeVectorMath": (["Vector", "Vector", "Vector", "Scale"], ["Vector", "Value"]),
+            "ShaderNodeMapRange": (["Value", "From Min", "From Max", "To Min", "To Max", "Steps"], ["Result"]),
+            "ShaderNodeValToRGB": (["Factor"], ["Color", "Alpha"]),
+            "ShaderNodeBsdfPrincipled": (["Base Color", "Roughness", "Specular IOR Level"], ["BSDF"]),
+            "ShaderNodeBsdfTransparent": (["Color", "Weight"], ["BSDF"]),
+            "ShaderNodeLayerWeight": (["Blend", "Normal"], ["Fresnel", "Facing"]),
+            "ShaderNodeBsdfGlossy": (["Color", "Roughness"], ["BSDF"]),
+            "ShaderNodeMixShader": (["Factor", "Shader", "Shader"], ["Shader"]),
+        }
+
+        class FakeNode:
+            def __init__(self, node_type):
+                if node_type not in node_socket_specs:
+                    raise ValueError(f"Unexpected node type: {node_type}")
+                in_names, out_names = node_socket_specs[node_type]
+                self.type = node_type
+                self.bl_idname = node_type
+                self.operation = None
+                self.clamp = False
+                self.inputs = FakeSocketList(
+                    [FakeSocket(self, sname, idx) for idx, sname in enumerate(in_names)]
+                )
+                self.outputs = FakeSocketList(
+                    [FakeSocket(self, sname, idx) for idx, sname in enumerate(out_names)]
+                )
+                if node_type == "ShaderNodeValToRGB":
+                    self.color_ramp = SimpleNamespace(
+                        interpolation="LINEAR",
+                        elements=FakeColorRampElements(
+                            [FakeColorRampElement(0.0), FakeColorRampElement(1.0)]
+                        ),
+                    )
+
+        class FakeNodeCollection(list):
+            def new(self, node_type):
+                node = FakeNode(node_type)
+                self.append(node)
+                return node
+
+        class FakeLinks(list):
+            def new(self, from_socket, to_socket):
+                link = SimpleNamespace(from_socket=from_socket, to_socket=to_socket)
+                self.append(link)
+                return link
+
+        created_mats: list[object] = []
+
+        def new_material(name):
+            nt = SimpleNamespace(nodes=FakeNodeCollection(), links=FakeLinks())
+            mat = SimpleNamespace(name=name, use_nodes=False, node_tree=nt)
+            created_mats.append(mat)
+            return mat
+
+        fake_bpy = SimpleNamespace(
+            data=SimpleNamespace(materials=SimpleNamespace(new=new_material))
+        )
+        obj = SimpleNamespace(data=SimpleNamespace(materials=["OldMat"]))
+        iris_rgba = [0.48, 0.03, 0.02, 1.0]
+
+        with patch.dict(sys.modules, {"bpy": fake_bpy}):
+            # high-poly cornea dome path + roughness=0.0 floor check
+            mat_hi = hero_rigs._set_eye_material(
+                obj, "Wulfric_eyes", iris_rgba, roughness=0.0, has_cornea_dome=True
+            )
+            # low-poly single-shell path
+            mat_lo = hero_rigs._make_eye_material(
+                "Wulfric_lowpoly_eyes", iris_rgba, roughness=0.0, has_cornea_dome=False
+            )
+
+        self.assertIs(mat_hi, created_mats[0])
+        self.assertTrue(mat_hi.use_nodes)
+        self.assertEqual(obj.data.materials, [mat_hi])
+
+        nodes_hi = mat_hi.node_tree.nodes
+        ramps = [n for n in nodes_hi if n.bl_idname == "ShaderNodeValToRGB"]
+        self.assertEqual(len(ramps), 1)
+        self.assertEqual(ramps[0].color_ramp.interpolation, "LINEAR")
+        stops = [
+            (round(e.position, 3), tuple(round(c, 4) for c in e.color))
+            for e in ramps[0].color_ramp.elements
+        ]
+        self.assertEqual(
+            stops,
+            [
+                (0.24, (0.01, 0.01, 0.01, 1.0)),
+                (0.267, (0.48, 0.03, 0.02, 1.0)),
+                (0.587, (0.48, 0.03, 0.02, 1.0)),
+                (0.64, (0.12, 0.0075, 0.005, 1.0)),
+                (0.693, (0.12, 0.0075, 0.005, 1.0)),
+                (0.733, (0.76, 0.75, 0.73, 1.0)),
+            ],
+        )
+
+        # Verify inner eyeball roughness/spec and cornea glossy floor (0.01 when roughness=0.0)
+        bsdf_hi = next(n for n in nodes_hi if n.bl_idname == "ShaderNodeBsdfPrincipled")
+        self.assertAlmostEqual(bsdf_hi.inputs["Roughness"].default_value, 0.30, places=5)
+        self.assertAlmostEqual(bsdf_hi.inputs["Specular IOR Level"].default_value, 0.15, places=5)
+        glossy_hi = next(n for n in nodes_hi if n.bl_idname == "ShaderNodeBsdfGlossy")
+        self.assertAlmostEqual(glossy_hi.inputs["Roughness"].default_value, 0.01, places=5)
+
+        # Verify key graph edges for high-poly
+        edge_set_hi = {
+            (
+                lk.from_socket.node.bl_idname,
+                lk.from_socket.name,
+                lk.to_socket.node.bl_idname,
+                lk.to_socket.name,
+                lk.to_socket.index,
+            )
+            for lk in mat_hi.node_tree.links
+        }
+        self.assertIn(("ShaderNodeMapRange", "Result", "ShaderNodeValToRGB", "Factor", 0), edge_set_hi)
+        self.assertIn(("ShaderNodeValToRGB", "Color", "ShaderNodeBsdfPrincipled", "Base Color", 0), edge_set_hi)
+        self.assertIn(("ShaderNodeMixShader", "Shader", "ShaderNodeOutputMaterial", "Surface", 0), edge_set_hi)
+        self.assertIn(("ShaderNodeBsdfPrincipled", "BSDF", "ShaderNodeMixShader", "Shader", 1), edge_set_hi)
+
+        # Verify low-poly (has_cornea_dome=False) keeps glossy inner surface directly linked to Output
+        nodes_lo = mat_lo.node_tree.nodes
+        self.assertEqual([n for n in nodes_lo if n.bl_idname == "ShaderNodeMixShader"], [])
+        self.assertEqual([n for n in nodes_lo if n.bl_idname == "ShaderNodeBsdfGlossy"], [])
+        bsdf_lo = next(n for n in nodes_lo if n.bl_idname == "ShaderNodeBsdfPrincipled")
+        self.assertAlmostEqual(bsdf_lo.inputs["Roughness"].default_value, 0.01, places=5)
+        self.assertAlmostEqual(bsdf_lo.inputs["Specular IOR Level"].default_value, 0.5, places=5)
+        edge_set_lo = {
+            (
+                lk.from_socket.node.bl_idname,
+                lk.from_socket.name,
+                lk.to_socket.node.bl_idname,
+                lk.to_socket.name,
+            )
+            for lk in mat_lo.node_tree.links
+        }
+        self.assertIn(("ShaderNodeBsdfPrincipled", "BSDF", "ShaderNodeOutputMaterial", "Surface"), edge_set_lo)
+
+    @unittest.skipUnless(_HAS_BPY, "requires Blender bpy")
+    def test_make_eye_material_real_bpy_graph(self):
+        iris_rgba = [0.48, 0.03, 0.02, 1.0]
+        mat_hi = hero_rigs._make_eye_material(
+            "TestRealEyeHigh", iris_rgba, roughness=0.08, has_cornea_dome=True
+        )
+        mat_lo = hero_rigs._make_eye_material(
+            "TestRealEyeLow", iris_rgba, roughness=0.0, has_cornea_dome=False
+        )
+        try:
+            nt_hi = mat_hi.node_tree
+            self.assertEqual(
+                {n.bl_idname for n in nt_hi.nodes},
+                {
+                    "ShaderNodeOutputMaterial",
+                    "ShaderNodeTexCoord",
+                    "ShaderNodeVectorMath",
+                    "ShaderNodeMath",
+                    "ShaderNodeMapRange",
+                    "ShaderNodeValToRGB",
+                    "ShaderNodeBsdfPrincipled",
+                    "ShaderNodeSeparateXYZ",
+                    "ShaderNodeBsdfTransparent",
+                    "ShaderNodeLayerWeight",
+                    "ShaderNodeBsdfAnisotropic",
+                    "ShaderNodeMixShader",
+                },
+            )
+            ramp_hi = next(n for n in nt_hi.nodes if n.bl_idname == "ShaderNodeValToRGB")
+            positions = [round(e.position, 3) for e in ramp_hi.color_ramp.elements]
+            self.assertEqual(positions, [0.24, 0.267, 0.587, 0.64, 0.693, 0.733])
+            hi_links = {
+                (lk.from_node.bl_idname, lk.from_socket.name, lk.to_node.bl_idname, lk.to_socket.name)
+                for lk in nt_hi.links
+            }
+            self.assertIn(("ShaderNodeMapRange", "Result", "ShaderNodeValToRGB", "Factor"), hi_links)
+            self.assertIn(("ShaderNodeMixShader", "Shader", "ShaderNodeOutputMaterial", "Surface"), hi_links)
+
+            nt_lo = mat_lo.node_tree
+            self.assertNotIn("ShaderNodeMixShader", {n.bl_idname for n in nt_lo.nodes})
+            bsdf_lo = next(n for n in nt_lo.nodes if n.bl_idname == "ShaderNodeBsdfPrincipled")
+            self.assertAlmostEqual(bsdf_lo.inputs["Roughness"].default_value, 0.01, places=5)
+            self.assertAlmostEqual(bsdf_lo.inputs["Specular IOR Level"].default_value, 0.5, places=5)
+            lo_links = {
+                (lk.from_node.bl_idname, lk.from_socket.name, lk.to_node.bl_idname, lk.to_socket.name)
+                for lk in nt_lo.links
+            }
+            self.assertIn(("ShaderNodeBsdfPrincipled", "BSDF", "ShaderNodeOutputMaterial", "Surface"), lo_links)
+        finally:
+            _REAL_BPY.data.materials.remove(mat_hi)
+            _REAL_BPY.data.materials.remove(mat_lo)
+
+    def test_build_hero_blend_dispatches_eye_shader_only_for_eyes(self):
+        with TemporaryDirectory() as tmp:
+            root = Path(tmp)
+            mpfb_data = root / "mpfb_data"
+            for cat, stem in (
+                ("eyes", "high-poly"),
+                ("eyes", "low-poly"),
+                ("eyebrows", "eyebrow002"),
+                ("clothes", "shirt"),
+            ):
+                p = mpfb_data / cat / stem / f"{stem}.mhclo"
+                p.parent.mkdir(parents=True)
+                p.write_text(f"name {stem}\n", encoding="utf-8")
+
+            out_dir = root / "out"
+            spec = hero_rigs.validate_hero_spec(
+                _minimal_spec(
+                    Wulfric=_minimal_hero(
+                        clothes=[
+                            {
+                                "asset": "shirt",
+                                "rgba": [0.1, 0.1, 0.12, 1.0],
+                                "roughness": 0.85,
+                            }
+                        ]
+                    )
+                )
+            )["heroes"]["Wulfric"]
+            spec_low = hero_rigs.validate_hero_spec(
+                _minimal_spec(
+                    Wulfric=_minimal_hero(
+                        eyes={"asset": "low-poly", "rgba": [0.2, 0.4, 0.6, 1.0], "roughness": 0.10}
+                    )
+                )
+            )["heroes"]["Wulfric"]
+
+            class FakeCollectionObjects(list):
+                def link(self, obj):
+                    if obj not in self:
+                        self.append(obj)
+
+                def unlink(self, obj):
+                    if obj in self:
+                        self.remove(obj)
+
+            class FakeCollectionChildren(list):
+                def link(self, col):
+                    if col not in self:
+                        self.append(col)
+
+            def make_col(name):
+                col = SimpleNamespace(
+                    name=name,
+                    objects=FakeCollectionObjects(),
+                    children=FakeCollectionChildren(),
+                    hide_render=False,
+                )
+                return col
+
+            class FakeObj:
+                def __init__(self, name, obj_type="MESH"):
+                    self.name = name
+                    self.type = obj_type
+                    self.parent = None
+                    self.users_collection = []
+                    self.modifiers = []
+                    self.hide_render = False
+                    self.data = SimpleNamespace(bones={"head": object()}, materials=[])
+
+            scene_col = make_col("Scene Collection")
+            created_cols = []
+
+            def new_col(name):
+                col = make_col(name)
+                created_cols.append(col)
+                return col
+
+            body_obj = FakeObj("body")
+            rig_obj = FakeObj("rig", obj_type="ARMATURE")
+            rig_obj.scale = (1.0, 1.0, 1.0)
+            rig_obj.location = SimpleNamespace(z=0.0)
+            part_objs = {}
+
+            def add_mhclo_asset(mhclo_path, bm, asset_type="", subdiv_levels=0, set_up_rigging=True):
+                obj = FakeObj(f"part_{asset_type}")
+                part_objs[asset_type] = obj
+                return obj
+
+            def fake_save_as_mainfile(filepath):
+                Path(filepath).write_bytes(b"fake-blend")
+
+            fake_bpy = SimpleNamespace(
+                ops=SimpleNamespace(
+                    wm=SimpleNamespace(
+                        read_factory_settings=lambda use_empty=True: None,
+                        save_as_mainfile=fake_save_as_mainfile,
+                    )
+                ),
+                context=SimpleNamespace(
+                    scene=SimpleNamespace(collection=scene_col),
+                    view_layer=SimpleNamespace(update=lambda: None),
+                    preferences=SimpleNamespace(filepaths=SimpleNamespace(save_version=0)),
+                ),
+                data=SimpleNamespace(
+                    collections=SimpleNamespace(new=new_col),
+                    objects=[],
+                ),
+            )
+            # Attach all_objects dynamically for mesh_count
+            def actor_col_new(name):
+                col = new_col(name)
+                col.all_objects = [body_obj, *part_objs.values()]
+                return col
+
+            fake_bpy.data.collections.new = actor_col_new
+
+            fake_human_service = SimpleNamespace(
+                create_human=lambda **kwargs: body_obj,
+                add_builtin_rig=lambda bm, name: rig_obj,
+                add_mhclo_asset=add_mhclo_asset,
+            )
+            fake_target_service = SimpleNamespace(
+                get_default_macro_info_dict=lambda: {"gender": 0.5, "age": 0.5, "race": {}},
+                target_full_path=None,
+            )
+            fake_mpfb = SimpleNamespace(
+                services=SimpleNamespace(
+                    humanservice=fake_human_service,
+                    targetservice=fake_target_service,
+                )
+            )
+            fake_mpfb_services = fake_mpfb.services
+
+            eye_calls = []
+            matte_calls = []
+
+            with (
+                patch.dict(
+                    sys.modules,
+                    {
+                        "bpy": fake_bpy,
+                        "mpfb": fake_mpfb,
+                        "mpfb.services": fake_mpfb_services,
+                        "mpfb.services.humanservice": SimpleNamespace(HumanService=fake_human_service),
+                        "mpfb.services.targetservice": SimpleNamespace(TargetService=fake_target_service),
+                    },
+                ),
+                patch.object(hero_rigs, "init_mpfb_headless"),
+                patch.object(hero_rigs, "_compute_rig_bounds", side_effect=[(0.0, 1.80)] * 4),
+                patch.object(
+                    hero_rigs,
+                    "_set_eye_material",
+                    side_effect=lambda obj, name, rgba, rough, has_cornea_dome=True: eye_calls.append(
+                        (obj, name, list(rgba), rough, has_cornea_dome)
+                    ),
+                ),
+                patch.object(
+                    hero_rigs,
+                    "_set_matte_material",
+                    side_effect=lambda obj, name, rgba, rough: matte_calls.append(
+                        (obj, name, list(rgba), rough)
+                    ),
+                ),
+            ):
+                entry = hero_rigs.build_hero_blend(
+                    "Wulfric",
+                    spec,
+                    out_dir,
+                    mpfb_data=mpfb_data,
+                )
+                hero_rigs.build_hero_blend(
+                    "WulfricLow",
+                    spec_low,
+                    out_dir,
+                    mpfb_data=mpfb_data,
+                )
+
+            self.assertEqual(len(eye_calls), 2)
+            self.assertEqual(eye_calls[0][1:], ("MPFB_Wulfric_eyes", [0.55, 0.04, 0.03, 1.0], 0.15, True))
+            self.assertEqual(eye_calls[1][1:], ("MPFB_WulfricLow_eyes", [0.2, 0.4, 0.6, 1.0], 0.10, False))
+
+            matte_names = [c[1] for c in matte_calls]
+            self.assertIn("MPFB_Wulfric_skin", matte_names)
+            self.assertIn("MPFB_Wulfric_eyebrows", matte_names)
+            self.assertIn("MPFB_Wulfric_clothes_0_shirt", matte_names)
+            self.assertNotIn("MPFB_Wulfric_eyes", matte_names)
+            self.assertTrue(Path(entry["blend"]).is_file())
