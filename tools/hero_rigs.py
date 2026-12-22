@@ -458,6 +458,25 @@ def _validate_attachment(raw: Any, label: str) -> dict[str, Any]:
         wrap_front = data.get("wrap_front", False)
         if not isinstance(wrap_front, bool):
             raise ValueError(f"{label}.wrap_front must be a boolean")
+        raw_yoke_depth = data.get("yoke_depth")
+        raw_clasp_rgba = data.get("clasp_rgba")
+        if not wrap_front:
+            if raw_yoke_depth is not None:
+                raise ValueError(f"{label}.yoke_depth requires wrap_front=True")
+            if raw_clasp_rgba is not None:
+                raise ValueError(f"{label}.clasp_rgba requires wrap_front=True")
+        yoke_depth = (
+            0.19
+            if raw_yoke_depth is None
+            else _require_finite_number(
+                raw_yoke_depth, f"{label}.yoke_depth", minimum=0.08, maximum=0.35
+            )
+        )
+        clasp_rgba = (
+            None
+            if raw_clasp_rgba is None
+            else _validate_color_rgba(raw_clasp_rgba, f"{label}.clasp_rgba")
+        )
         out = {
             "name": name,
             "type": "cloak",
@@ -477,6 +496,8 @@ def _validate_attachment(raw: Any, label: str) -> dict[str, Any]:
             ),
             "hood": hood,
             "wrap_front": wrap_front,
+            "yoke_depth": yoke_depth,
+            "clasp_rgba": clasp_rgba,
             "rgba": _validate_rgba(data.get("rgba"), f"{label}.rgba"),
         }
         if data.get("trim_rgba") is not None:
@@ -966,6 +987,10 @@ def _validate_hero(actor: str, raw: Any) -> dict[str, Any]:
             entry["layer"] = _validate_layer(
                 c_data.get("layer"), f"{c_label}.layer", "underlayer"
             )
+            tint_texture = c_data.get("tint_texture", False)
+            if not isinstance(tint_texture, bool):
+                raise ValueError(f"{c_label}.tint_texture must be a boolean")
+            entry["tint_texture"] = tint_texture
             clothes.append(entry)
 
     attachments: list[dict[str, Any]] = []
@@ -1284,6 +1309,146 @@ def _set_matte_material(
     return mat
 
 
+def _find_mix_socket(sockets: Any, name: str, socket_type: str) -> Any:
+    for sock in sockets:
+        if getattr(sock, "name", None) == name and getattr(sock, "type", None) == socket_type:
+            return sock
+    for sock in sockets:
+        if getattr(sock, "name", None) == name and getattr(sock, "enabled", True):
+            return sock
+    return sockets[name]
+
+
+def _find_upstream_tex_image(nt: Any, start_node: Any) -> Any:
+    links = getattr(nt, "links", None) or []
+    queue = [start_node]
+    visited: set[int] = set()
+    while queue:
+        node = queue.pop(0)
+        if node is None or id(node) in visited:
+            continue
+        visited.add(id(node))
+        if (
+            getattr(node, "type", None) == "TEX_IMAGE"
+            or getattr(node, "bl_idname", None) == "ShaderNodeTexImage"
+        ):
+            if getattr(node, "image", None) is not None:
+                return node
+            continue
+        for lk in links:
+            if getattr(lk, "to_node", None) == node:
+                queue.append(getattr(lk, "from_node", None))
+    return None
+
+
+def _find_principled_bsdf(nodes: Any) -> Any:
+    bsdf = next(
+        (
+            n
+            for n in nodes
+            if getattr(n, "bl_idname", None) == "ShaderNodeBsdfPrincipled"
+            or getattr(n, "type", None) == "BSDF_PRINCIPLED"
+        ),
+        None,
+    )
+    if bsdf is None and hasattr(nodes, "get"):
+        bsdf = nodes.get("Principled BSDF")
+    return bsdf
+
+
+def _find_base_color_tex_link(nt: Any, links: Any, base_in: Any) -> tuple[list[Any], Any]:
+    existing_links = [lk for lk in list(links) if getattr(lk, "to_socket", None) == base_in]
+    for lk in existing_links:
+        if _find_upstream_tex_image(nt, getattr(lk, "from_node", None)) is not None:
+            return existing_links, getattr(lk, "from_socket", None)
+    return existing_links, None
+
+
+def _tint_existing_material_textures(
+    obj: Any,
+    name: str,
+    rgba: Sequence[float],
+    roughness: float,
+) -> bool:
+    """Multiply-tint existing MHMAT image textures with rgba while preserving normal/alpha links."""
+    data = getattr(obj, "data", None)
+    materials = list(getattr(data, "materials", None) or [])
+    if not materials:
+        return False
+
+    rgba_4 = (
+        float(rgba[0]),
+        float(rgba[1]),
+        float(rgba[2]),
+        float(rgba[3]) if len(rgba) == 4 else 1.0,
+    )
+    tinted_any = False
+
+    for idx, mat in enumerate(materials):
+        if mat is None:
+            continue
+        nt = getattr(mat, "node_tree", None)
+        if nt is None:
+            continue
+        nodes = getattr(nt, "nodes", None) or []
+        links = getattr(nt, "links", None)
+        if links is None:
+            continue
+
+        bsdf = _find_principled_bsdf(nodes)
+        if bsdf is None:
+            continue
+        bsdf_inputs = getattr(bsdf, "inputs", None)
+        if bsdf_inputs is None or "Base Color" not in bsdf_inputs:
+            continue
+        base_in = bsdf_inputs["Base Color"]
+        existing_links, src_socket = _find_base_color_tex_link(nt, links, base_in)
+        if src_socket is None:
+            continue
+
+        if getattr(mat, "users", 1) > 1 and hasattr(mat, "copy"):
+            mat = mat.copy()
+            data.materials[idx] = mat
+            nt = mat.node_tree
+            nodes = nt.nodes
+            links = nt.links
+            bsdf = _find_principled_bsdf(nodes)
+            if bsdf is None:
+                continue
+            bsdf_inputs = getattr(bsdf, "inputs", None)
+            if bsdf_inputs is None or "Base Color" not in bsdf_inputs:
+                continue
+            base_in = bsdf_inputs["Base Color"]
+            existing_links, src_socket = _find_base_color_tex_link(nt, links, base_in)
+            if src_socket is None:
+                continue
+
+        for lk in existing_links:
+            links.remove(lk)
+
+        mix = nodes.new("ShaderNodeMix")
+        mix.data_type = "RGBA"
+        mix.blend_type = "MULTIPLY"
+        _find_mix_socket(mix.inputs, "Factor", "VALUE").default_value = 1.0
+        _find_mix_socket(mix.inputs, "B", "RGBA").default_value = rgba_4
+        a_sock = _find_mix_socket(mix.inputs, "A", "RGBA")
+        res_sock = _find_mix_socket(mix.outputs, "Result", "RGBA")
+        links.new(src_socket, a_sock)
+        links.new(res_sock, base_in)
+
+        if "Roughness" in bsdf_inputs:
+            bsdf_inputs["Roughness"].default_value = float(roughness)
+        if "Specular IOR Level" in bsdf_inputs:
+            bsdf_inputs["Specular IOR Level"].default_value = 0.25
+
+        mat.name = name if len(materials) == 1 else f"{name}_{idx}"
+        if hasattr(mat, "diffuse_color"):
+            mat.diffuse_color = rgba_4
+        tinted_any = True
+
+    return tinted_any
+
+
 def _make_eye_material(
     name: str,
     iris_rgba: Sequence[float],
@@ -1517,6 +1682,8 @@ def _build_cloak_mesh(
     collar_height = spec["collar_height"]
     hood = spec["hood"]
     wrap_front = spec.get("wrap_front", False)
+    yoke_depth = float(spec.get("yoke_depth", 0.19))
+    clasp_rgba = spec.get("clasp_rgba")
 
     shoulder_half_span = width * 0.5
     if clav_l is not None and clav_r is not None:
@@ -1526,30 +1693,111 @@ def _build_cloak_mesh(
     n_u = 28
     n_v = 20
     bm = bmesh.new()
-    grid: list[list[Any]] = []
-
     top_z = neck_base.z + 0.015
     neck_y = neck_base.y
     neck_x = neck_base.x
 
-    for j in range(n_v + 1):
-        v = j / n_v
-        shoulder_blend = _smoothstep(0.0, 0.22, v)
-        drape_blend = _smoothstep(0.18, 1.0, v)
-        if wrap_front:
-            # Wrap further across the upper chest & shoulders (up to ~168 deg) before opening below.
-            chest_wrap = 152.0 + 16.0 * math.sin(math.pi * min(1.0, v / 0.28))
-            half_arc = math.radians(chest_wrap - 62.0 * _smoothstep(0.24, 0.65, v))
-            front_clear_scale = 1.0 - _smoothstep(0.24, 0.58, v)
-        else:
+    if not wrap_front:
+        grid: list[list[Any]] = []
+        for j in range(n_v + 1):
+            v = j / n_v
+            shoulder_blend = _smoothstep(0.0, 0.22, v)
+            drape_blend = _smoothstep(0.18, 1.0, v)
             # Wrap further forward at the throat (v=0), then sweep behind the arms down the back.
             half_arc = math.radians(125.0 - 38.0 * _smoothstep(0.12, 0.55, v))
-            front_clear_scale = 0.0
-        rx = 0.095 + (shoulder_half_span - 0.095) * shoulder_blend + 0.09 * width * drape_blend
-        ry = 0.095 + 0.065 * shoulder_blend + 0.085 * drape_blend
-        back_shift = 0.015 + 0.085 * shoulder_blend + 0.085 * drape_blend
+            rx = 0.095 + (shoulder_half_span - 0.095) * shoulder_blend + 0.09 * width * drape_blend
+            ry = 0.095 + 0.065 * shoulder_blend + 0.085 * drape_blend
+            back_shift = 0.015 + 0.085 * shoulder_blend + 0.085 * drape_blend
 
-        row: list[Any] = []
+            row: list[Any] = []
+            for i in range(n_u + 1):
+                u = -1.0 + 2.0 * (i / n_u)
+                theta = math.pi * 0.5 + u * half_arc
+                cos_t = math.cos(theta)
+                sin_t = math.sin(theta)
+                back_factor = max(0.0, sin_t)
+
+                # Vertical drop: gentle slope across shoulders, then full cloak length down back.
+                z = top_z - v * length
+                if collar_height > 0.0 and v < 0.14:
+                    collar_env = 1.0 - (v / 0.14)
+                    z += collar_height * collar_env * (0.35 + 0.65 * back_factor)
+                # Subtle shoulder crest contour so the mantle curves over the clavicle rather than sagging.
+                z += 0.024 * math.sin(math.pi * _smoothstep(0.0, 0.26, v)) * (1.0 - 0.5 * abs(u))
+
+                pleat = 0.014 * drape_blend * math.cos(5.0 * math.pi * u)
+                x = neck_x + (rx + pleat * 0.4) * cos_t
+                y = neck_y + back_shift + (ry + pleat) * sin_t
+
+                # Optional lowered cowl/hood bulge folded behind the nape.
+                if hood and v <= 0.22 and abs(u) <= 0.48:
+                    u_env = math.cos((abs(u) / 0.48) * math.pi * 0.5) ** 1.4
+                    v_env = math.sin((v / 0.22) * math.pi)
+                    bulge = u_env * v_env
+                    y += 0.068 * bulge
+                    z += 0.045 * bulge
+
+                row.append(bm.verts.new(Vector((x, y, z))))
+            grid.append(row)
+
+        for j in range(n_v):
+            for i in range(n_u):
+                bm.faces.new(
+                    (grid[j][i], grid[j][i + 1], grid[j + 1][i + 1], grid[j + 1][i])
+                )
+
+        bmesh.ops.recalc_face_normals(bm, faces=bm.faces)
+        obj = _create_bmesh_object(name, bm, collection)
+
+        _set_matte_material(obj, f"{name}_mat", spec["rgba"], roughness=0.86)
+        if spec.get("trim_rgba") is not None:
+            trim_mat = _make_matte_material(f"{name}_trim_mat", spec["trim_rgba"], roughness=0.82)
+            obj.data.materials.append(trim_mat)
+            for poly in obj.data.polygons:
+                v_indices = set(poly.vertices)
+                # Mark bottom row and outer front edges with trim material slot 1.
+                on_bottom = all(idx >= n_v * (n_u + 1) - (n_u + 1) for idx in v_indices)
+                cols = {idx % (n_u + 1) for idx in v_indices}
+                on_front_edge = (0 in cols and 1 in cols) or (n_u in cols and n_u - 1 in cols)
+                poly.material_index = 1 if (on_bottom or on_front_edge) else 0
+
+        solidify = obj.modifiers.new("CloakThickness", "SOLIDIFY")
+        solidify.thickness = 0.005
+        solidify.offset = 1.0
+
+        _parent_to_bone(obj, rig, resolved_bone)
+        return obj
+
+    # wrap_front=True: clean back cape + full 360-degree draped shoulder-mantle yoke + optional clasp.
+    arm_l = _bone_world_head(rig, "upperarm01.L")
+    arm_r = _bone_world_head(rig, "upperarm01.R")
+    wrap_half_span = max(shoulder_half_span, 0.27)
+    arm_span = 0.34
+    h_scale = 1.0
+    if arm_l is not None and arm_r is not None:
+        arm_span = abs(arm_l.x - arm_r.x)
+        wrap_half_span = max(wrap_half_span, arm_span * 0.5 + 0.075)
+        h_scale = max(1.0, arm_span / 0.34)
+    z_scale = max(1.0, neck_base.z / 1.455)
+
+    has_trim = spec.get("trim_rgba") is not None
+    cape_grid: list[list[Any]] = []
+    for j in range(n_v + 1):
+        v = j / n_v
+        dz = v * length
+        s_t = min(1.0, dz / (0.14 * h_scale))
+        shoulder_blend = 1.0 - (1.0 - s_t) ** 2.2
+        drape_blend = _smoothstep(0.16, 1.0, v)
+        half_arc = math.radians(118.0 - 34.0 * _smoothstep(0.05, 0.35, v))
+        rx = (
+            0.135 * h_scale
+            + (wrap_half_span + 0.045 * h_scale - 0.135 * h_scale) * shoulder_blend
+            + 0.08 * width * drape_blend
+        )
+        ry = (0.085 + 0.055 * shoulder_blend + 0.085 * drape_blend) * h_scale
+        back_shift = (0.045 + 0.080 * shoulder_blend + 0.085 * drape_blend) * h_scale
+
+        row = []
         for i in range(n_u + 1):
             u = -1.0 + 2.0 * (i / n_u)
             theta = math.pi * 0.5 + u * half_arc
@@ -1557,20 +1805,16 @@ def _build_cloak_mesh(
             sin_t = math.sin(theta)
             back_factor = max(0.0, sin_t)
 
-            # Vertical drop: gentle slope across shoulders, then full cloak length down back.
-            z = top_z - v * length
+            z = top_z - dz
             if collar_height > 0.0 and v < 0.14:
                 collar_env = 1.0 - (v / 0.14)
                 z += collar_height * collar_env * (0.35 + 0.65 * back_factor)
-            # Subtle shoulder crest contour so the mantle curves over the clavicle rather than sagging.
-            z += 0.024 * math.sin(math.pi * _smoothstep(0.0, 0.26, v)) * (1.0 - 0.5 * abs(u))
+            z += 0.022 * math.sin(math.pi * _smoothstep(0.0, 0.24, v)) * (1.0 - 0.5 * abs(u))
 
             pleat = 0.014 * drape_blend * math.cos(5.0 * math.pi * u)
             x = neck_x + (rx + pleat * 0.4) * cos_t
-            front_push = -0.075 * max(0.0, -sin_t) * front_clear_scale
-            y = neck_y + back_shift + (ry + pleat) * sin_t + front_push
+            y = neck_y + back_shift + (ry + pleat) * sin_t
 
-            # Optional lowered cowl/hood bulge folded behind the nape.
             if hood and v <= 0.22 and abs(u) <= 0.48:
                 u_env = math.cos((abs(u) / 0.48) * math.pi * 0.5) ** 1.4
                 v_env = math.sin((v / 0.22) * math.pi)
@@ -1579,32 +1823,126 @@ def _build_cloak_mesh(
                 z += 0.045 * bulge
 
             row.append(bm.verts.new(Vector((x, y, z))))
-        grid.append(row)
+        cape_grid.append(row)
 
+    cloth_faces: list[Any] = []
     for j in range(n_v):
         for i in range(n_u):
-            bm.faces.new(
-                (grid[j][i], grid[j][i + 1], grid[j + 1][i + 1], grid[j + 1][i])
+            face = bm.faces.new(
+                (cape_grid[j][i], cape_grid[j + 1][i], cape_grid[j + 1][i + 1], cape_grid[j][i + 1])
             )
+            if has_trim and (j == n_v - 1 or i == 0 or i == n_u - 1):
+                face.material_index = 1
+            cloth_faces.append(face)
+
+    shoulder_cap = max(arm_span * 0.5 + 0.145 * z_scale, 0.330 * z_scale)
+    n_yu = 44
+    n_yv = 12
+    yoke_grid: list[list[Any]] = []
+    for j in range(n_yv + 1):
+        v = j / n_yv
+        if v <= 0.45:
+            s = v / 0.45
+            rx = 0.095 * z_scale + (shoulder_cap - 0.095 * z_scale) * math.sin(s * math.pi * 0.5)
+        else:
+            rx = shoulder_cap + 0.015 * z_scale * ((v - 0.45) / 0.55)
+        z_frac = 0.25 * v + 0.75 * (v ** 1.85)
+        dz_base = z_frac * yoke_depth
+
+        row = []
+        for i in range(n_yu):
+            theta = (2.0 * math.pi * i) / n_yu
+            cos_t = math.cos(theta)
+            sin_t = math.sin(theta)
+            front_w = max(0.0, -sin_t)
+            back_w = max(0.0, sin_t)
+            side_w = abs(cos_t)
+
+            front_lift = 0.40 * yoke_depth * (v ** 1.15) * (front_w ** 1.8)
+            side_lift = max(0.22 * yoke_depth, yoke_depth - 0.155 * z_scale) * (v ** 1.15) * (side_w ** 2.0)
+            dz = max(0.0, dz_base - front_lift - side_lift)
+
+            top_dip = -0.018 * z_scale * (front_w ** 1.6) * (1.0 - v)
+            shoulder_arch = 0.010 * math.sin(math.pi * min(1.0, v / 0.55)) * (side_w ** 1.5)
+            z = top_z - dz + top_dip + shoulder_arch
+            if collar_height > 0.0 and v < 0.35:
+                z += collar_height * 0.25 * (1.0 - v / 0.35) * back_w
+
+            dz_drop = max(0.0, top_z - z)
+            ry_front = (0.105 + 0.62 * (dz_drop / z_scale)) * z_scale
+            ry_back = (0.075 + 0.36 * min(dz_drop / z_scale, 0.22)) * z_scale
+
+            pleat = 0.008 * (v ** 1.15) * math.sin(7.0 * theta)
+            blend_fb = 0.5 * (1.0 - sin_t)
+            ry_eff = ry_back * (1.0 - blend_fb) + ry_front * blend_fb
+
+            x = neck_x + (rx + pleat * 0.5) * cos_t
+            y = neck_y + (ry_eff + pleat) * sin_t
+            row.append(bm.verts.new(Vector((x, y, z))))
+        yoke_grid.append(row)
+
+    for j in range(n_yv):
+        for i in range(n_yu):
+            i_next = (i + 1) % n_yu
+            face = bm.faces.new(
+                (yoke_grid[j][i], yoke_grid[j + 1][i], yoke_grid[j + 1][i_next], yoke_grid[j][i_next])
+            )
+            if has_trim and j == n_yv - 1:
+                face.material_index = 1
+            cloth_faces.append(face)
+
+    for face in cloth_faces:
+        face.normal_update()
+    bmesh.ops.solidify(bm, geom=cloth_faces, thickness=-0.005)
+
+    clasp_mat_idx = 2 if has_trim else 1
+    if clasp_rgba is not None:
+        clasp_z = top_z - 0.040
+        front_idx = round(0.75 * n_yu) % n_yu
+        front_pts = [yoke_grid[j][front_idx].co for j in range(n_yv + 1)]
+        front_y = front_pts[-1].y if clasp_z < front_pts[-1].z else front_pts[0].y
+        for j in range(n_yv):
+            p0, p1 = front_pts[j], front_pts[j + 1]
+            if p0.z >= clasp_z >= p1.z and abs(p0.z - p1.z) > 1e-6:
+                t = (p0.z - clasp_z) / (p0.z - p1.z)
+                front_y = p0.y + (p1.y - p0.y) * t
+                break
+        clasp_center = Vector((neck_x, front_y - 0.012, clasp_z))
+        major_r = 0.020
+        minor_r = 0.0045
+        n_maj, n_min = 24, 12
+        rings: list[list[Any]] = []
+        for a in range(n_maj):
+            ang = (2.0 * math.pi * a) / n_maj
+            radial = Vector((math.cos(ang), 0.0, math.sin(ang)))
+            c_pt = clasp_center + radial * major_r
+            ring: list[Any] = []
+            for b in range(n_min):
+                phi = (2.0 * math.pi * b) / n_min
+                off = radial * (math.cos(phi) * minor_r) + Vector((0.0, math.sin(phi) * minor_r, 0.0))
+                ring.append(bm.verts.new(c_pt + off))
+            rings.append(ring)
+        for a in range(n_maj):
+            an = (a + 1) % n_maj
+            for b in range(n_min):
+                bn = (b + 1) % n_min
+                c_face = bm.faces.new(
+                    (rings[a][b], rings[an][b], rings[an][bn], rings[a][bn])
+                )
+                c_face.material_index = clasp_mat_idx
 
     bmesh.ops.recalc_face_normals(bm, faces=bm.faces)
     obj = _create_bmesh_object(name, bm, collection)
 
-    _set_matte_material(obj, f"{name}_mat", spec["rgba"], roughness=0.86)
-    if spec.get("trim_rgba") is not None:
+    obj.data.materials.append(_make_matte_material(f"{name}_mat", spec["rgba"], roughness=0.86))
+    if has_trim:
         trim_mat = _make_matte_material(f"{name}_trim_mat", spec["trim_rgba"], roughness=0.82)
         obj.data.materials.append(trim_mat)
-        for poly in obj.data.polygons:
-            v_indices = set(poly.vertices)
-            # Mark bottom row and outer front edges with trim material slot 1.
-            on_bottom = all(idx >= n_v * (n_u + 1) - (n_u + 1) for idx in v_indices)
-            cols = {idx % (n_u + 1) for idx in v_indices}
-            on_front_edge = (0 in cols and 1 in cols) or (n_u in cols and n_u - 1 in cols)
-            poly.material_index = 1 if (on_bottom or on_front_edge) else 0
-
-    solidify = obj.modifiers.new("CloakThickness", "SOLIDIFY")
-    solidify.thickness = 0.005
-    solidify.offset = 1.0
+    if clasp_rgba is not None:
+        clasp_mat = _make_pbr_material(
+            f"{name}_clasp_mat", clasp_rgba, metallic=0.35, roughness=0.28
+        )
+        obj.data.materials.append(clasp_mat)
 
     _parent_to_bone(obj, rig, resolved_bone)
     return obj
@@ -3605,6 +3943,19 @@ def build_hero_blend(
                 part_spec["roughness"],
                 has_cornea_dome=(str(part_spec.get("asset", "")) == "high-poly"),
             )
+        elif category == "clothes" and part_spec.get("tint_texture"):
+            if not _tint_existing_material_textures(
+                obj,
+                f"MPFB_{clean_actor}_{suffix}",
+                part_spec["rgba"],
+                part_spec["roughness"],
+            ):
+                _set_matte_material(
+                    obj,
+                    f"MPFB_{clean_actor}_{suffix}",
+                    part_spec["rgba"],
+                    part_spec["roughness"],
+                )
         else:
             _set_matte_material(
                 obj,

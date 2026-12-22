@@ -89,6 +89,7 @@ class HeroRigsValidationTests(unittest.TestCase):
                             "asset": "beard01",
                             "rgba": [0.2, 0.2, 0.2, 1.0],
                             "layer": "base_body",
+                            "tint_texture": True,
                         },
                     ],
                     attachments=[
@@ -183,7 +184,9 @@ class HeroRigsValidationTests(unittest.TestCase):
         self.assertEqual(w["clothes"][0]["displace"], 0.012)
         self.assertEqual(w["clothes"][0]["subdiv"], 2)
         self.assertEqual(w["clothes"][0]["layer"], "underlayer")
+        self.assertFalse(w["clothes"][0]["tint_texture"])
         self.assertEqual(w["clothes"][1]["layer"], "base_body")
+        self.assertTrue(w["clothes"][1]["tint_texture"])
 
         by_name = {att["name"]: att for att in w["attachments"]}
         self.assertEqual(by_name["Hat"]["bone"], "head")
@@ -193,6 +196,8 @@ class HeroRigsValidationTests(unittest.TestCase):
         self.assertEqual(by_name["Cloak"]["layer"], "outerwear")
         self.assertTrue(by_name["Cloak"]["hood"])
         self.assertTrue(by_name["Cloak"]["wrap_front"])
+        self.assertEqual(by_name["Cloak"]["yoke_depth"], 0.19)
+        self.assertIsNone(by_name["Cloak"]["clasp_rgba"])
         self.assertEqual(by_name["Collar"]["bone"], "neck01")
         self.assertEqual(by_name["Collar"]["layer"], "outerwear")
         self.assertEqual(by_name["Collar"]["flare"], 1.32)
@@ -341,6 +346,9 @@ class HeroRigsValidationTests(unittest.TestCase):
             [{"asset": "shirt", "rgba": [0.5, 0.5, 0.5, 1.0], "displace": float("nan")}],
             [{"asset": "shirt", "rgba": [0.5, 0.5, 0.5, 1.0], "layer": "weapons"}],
             [{"asset": "shirt", "rgba": [0.5, 0.5, 0.5, 1.0], "layer": 123}],
+            [{"asset": "shirt", "rgba": [0.5, 0.5, 0.5, 1.0], "tint_texture": 1}],
+            [{"asset": "shirt", "rgba": [0.5, 0.5, 0.5, 1.0], "tint_texture": "yes"}],
+            [{"asset": "shirt", "rgba": [0.5, 0.5, 0.5, 1.0], "tint_texture": None}],
         ):
             with self.assertRaises(ValueError):
                 hero_rigs.validate_hero_spec(
@@ -374,6 +382,18 @@ class HeroRigsValidationTests(unittest.TestCase):
             [{"name": "p", "type": "blend", "blend_path": "a.blend", "rotation_deg": [0.0, float("inf"), 0.0]}],
             [{"name": "c", "type": "cloak", "hood": "yes", "rgba": [1, 1, 1, 1]}],
             [{"name": "c", "type": "cloak", "wrap_front": 1, "rgba": [1, 1, 1, 1]}],
+            [{"name": "c", "type": "cloak", "yoke_depth": 0.19, "rgba": [1, 1, 1, 1]}],
+            [{"name": "c", "type": "cloak", "wrap_front": False, "yoke_depth": 0.19, "rgba": [1, 1, 1, 1]}],
+            [{"name": "c", "type": "cloak", "clasp_rgba": [0.8, 0.6, 0.2], "rgba": [1, 1, 1, 1]}],
+            [{"name": "c", "type": "cloak", "wrap_front": False, "clasp_rgba": [0.8, 0.6, 0.2], "rgba": [1, 1, 1, 1]}],
+            [{"name": "c", "type": "cloak", "wrap_front": True, "yoke_depth": 0.07, "rgba": [1, 1, 1, 1]}],
+            [{"name": "c", "type": "cloak", "wrap_front": True, "yoke_depth": 0.36, "rgba": [1, 1, 1, 1]}],
+            [{"name": "c", "type": "cloak", "wrap_front": True, "yoke_depth": float("nan"), "rgba": [1, 1, 1, 1]}],
+            [{"name": "c", "type": "cloak", "wrap_front": True, "yoke_depth": float("inf"), "rgba": [1, 1, 1, 1]}],
+            [{"name": "c", "type": "cloak", "wrap_front": True, "yoke_depth": True, "rgba": [1, 1, 1, 1]}],
+            [{"name": "c", "type": "cloak", "wrap_front": True, "clasp_rgba": [1.0, 0.5], "rgba": [1, 1, 1, 1]}],
+            [{"name": "c", "type": "cloak", "wrap_front": True, "clasp_rgba": [1.5, 0.0, 0.0], "rgba": [1, 1, 1, 1]}],
+            [{"name": "c", "type": "cloak", "wrap_front": True, "clasp_rgba": "gold", "rgba": [1, 1, 1, 1]}],
             [{"name": "c", "type": "collar", "flare": 2.0, "rgba": [1, 1, 1, 1]}],
             [{"name": "cs", "type": "coat_skirt", "length": 0.2, "rgba": [1, 1, 1, 1]}],
             [{"name": "cs", "type": "coat_skirt", "waist_radius": 0.5, "rgba": [1, 1, 1, 1]}],
@@ -2316,5 +2336,426 @@ class HeroRigsLookupAndHelperTests(unittest.TestCase):
                     )
                     self.assertLess(max_delta, 0.015)
                     self.assertLess(max_ratio, 2.0)
+                finally:
+                    bpy.ops.wm.read_factory_settings(use_empty=True)
+
+    @unittest.skipUnless(_HAS_BPY, "requires Blender bpy")
+    def test_tint_existing_material_textures_fallback_when_no_tex_image(self):
+        bpy = _REAL_BPY
+        mesh = bpy.data.meshes.new("UntexturedMesh")
+        obj = bpy.data.objects.new("UntexturedObj", mesh)
+        mat = hero_rigs._make_matte_material("UntexturedMat", [0.8, 0.8, 0.8, 1.0], 0.5)
+        mesh.materials.append(mat)
+        try:
+            self.assertFalse(
+                hero_rigs._tint_existing_material_textures(
+                    obj, "ReplacedMat", [0.2, 0.3, 0.4, 1.0], 0.6
+                )
+            )
+            empty_mesh = bpy.data.meshes.new("NoMatMesh")
+            empty_obj = bpy.data.objects.new("NoMatObj", empty_mesh)
+            self.assertFalse(
+                hero_rigs._tint_existing_material_textures(
+                    empty_obj, "ReplacedMat", [0.2, 0.3, 0.4, 1.0], 0.6
+                )
+            )
+            bpy.data.objects.remove(empty_obj, do_unlink=True)
+            bpy.data.meshes.remove(empty_mesh)
+        finally:
+            bpy.data.objects.remove(obj, do_unlink=True)
+            bpy.data.meshes.remove(mesh)
+            bpy.data.materials.remove(mat)
+
+    @unittest.skipUnless(_HAS_BPY, "requires Blender bpy")
+    def test_tint_existing_material_textures_preserves_normal_and_alpha_links(self):
+        bpy = _REAL_BPY
+        mesh = bpy.data.meshes.new("NormMesh")
+        obj = bpy.data.objects.new("NormObj", mesh)
+        mat = bpy.data.materials.new("NormMat")
+        mat.use_nodes = True
+        nt = mat.node_tree
+        bsdf = nt.nodes.get("Principled BSDF")
+
+        diff_img = bpy.data.images.new("DiffImg", width=2, height=2)
+        bump_img = bpy.data.images.new("BumpImg", width=2, height=2)
+        diff_tex = nt.nodes.new("ShaderNodeTexImage")
+        diff_tex.image = diff_img
+        bump_tex = nt.nodes.new("ShaderNodeTexImage")
+        bump_tex.image = bump_img
+        bump_node = nt.nodes.new("ShaderNodeBump")
+
+        nt.links.new(diff_tex.outputs["Color"], bsdf.inputs["Base Color"])
+        nt.links.new(diff_tex.outputs["Alpha"], bsdf.inputs["Alpha"])
+        nt.links.new(bump_tex.outputs["Color"], bump_node.inputs["Height"])
+        nt.links.new(bump_node.outputs["Normal"], bsdf.inputs["Normal"])
+        mesh.materials.append(mat)
+
+        tint = [0.3, 0.4, 0.5, 1.0]
+        try:
+            self.assertTrue(
+                hero_rigs._tint_existing_material_textures(obj, "TintedNormMat", tint, 0.62)
+            )
+            normal_links = [lk for lk in nt.links if lk.to_socket == bsdf.inputs["Normal"]]
+            alpha_links = [lk for lk in nt.links if lk.to_socket == bsdf.inputs["Alpha"]]
+            self.assertEqual(len(normal_links), 1)
+            self.assertEqual(normal_links[0].from_node, bump_node)
+            self.assertEqual(len(alpha_links), 1)
+            self.assertEqual(alpha_links[0].from_node, diff_tex)
+
+            base_links = [lk for lk in nt.links if lk.to_socket == bsdf.inputs["Base Color"]]
+            self.assertEqual(len(base_links), 1)
+            mix_node = base_links[0].from_node
+            self.assertEqual(mix_node.type, "MIX")
+            self.assertEqual(base_links[0].from_socket.identifier, "Result_Color")
+            a_links = [
+                lk
+                for lk in nt.links
+                if lk.to_node == mix_node and lk.to_socket.identifier == "A_Color"
+            ]
+            self.assertEqual(len(a_links), 1)
+            self.assertEqual(a_links[0].from_node, diff_tex)
+            b_sock = next(s for s in mix_node.inputs if s.identifier == "B_Color")
+            self.assertEqual([round(c, 4) for c in b_sock.default_value], tint)
+        finally:
+            bpy.data.objects.remove(obj, do_unlink=True)
+            bpy.data.meshes.remove(mesh)
+            bpy.data.materials.remove(mat)
+            bpy.data.images.remove(diff_img)
+            bpy.data.images.remove(bump_img)
+
+    @unittest.skipUnless(_HAS_BPY, "requires Blender bpy")
+    def test_tint_existing_material_textures_ignores_normal_only_without_copying(self):
+        bpy = _REAL_BPY
+        mesh_a = bpy.data.meshes.new("NormOnlyMeshA")
+        mesh_b = bpy.data.meshes.new("NormOnlyMeshB")
+        obj_a = bpy.data.objects.new("NormOnlyObjA", mesh_a)
+        obj_b = bpy.data.objects.new("NormOnlyObjB", mesh_b)
+        mat = bpy.data.materials.new("NormOnlySharedMat")
+        mat.use_nodes = True
+        nt = mat.node_tree
+        bsdf = nt.nodes.get("Principled BSDF")
+
+        bump_img = bpy.data.images.new("NormalOnlyImg", width=2, height=2)
+        bump_tex = nt.nodes.new("ShaderNodeTexImage")
+        bump_tex.image = bump_img
+        norm_map = nt.nodes.new("ShaderNodeNormalMap")
+        nt.links.new(bump_tex.outputs["Color"], norm_map.inputs["Color"])
+        nt.links.new(norm_map.outputs["Normal"], bsdf.inputs["Normal"])
+
+        mesh_a.materials.append(mat)
+        mesh_b.materials.append(mat)
+        try:
+            self.assertGreater(mat.users, 1)
+            self.assertFalse(
+                hero_rigs._tint_existing_material_textures(
+                    obj_a, "ShouldNotCopy", [0.2, 0.3, 0.4, 1.0], 0.5
+                )
+            )
+            self.assertEqual(obj_a.data.materials[0], mat)
+            self.assertEqual(mat.name, "NormOnlySharedMat")
+            self.assertFalse(
+                any(lk.to_socket == bsdf.inputs["Base Color"] for lk in nt.links)
+            )
+        finally:
+            bpy.data.objects.remove(obj_a, do_unlink=True)
+            bpy.data.objects.remove(obj_b, do_unlink=True)
+            bpy.data.meshes.remove(mesh_a)
+            bpy.data.meshes.remove(mesh_b)
+            bpy.data.materials.remove(mat)
+            bpy.data.images.remove(bump_img)
+
+    @unittest.skipUnless(_HAS_BPY, "requires Blender bpy")
+    def test_tint_existing_material_textures_isolates_shared_material_users(self):
+        bpy = _REAL_BPY
+        mesh_a = bpy.data.meshes.new("SharedMeshA")
+        mesh_b = bpy.data.meshes.new("SharedMeshB")
+        obj_a = bpy.data.objects.new("SharedObjA", mesh_a)
+        obj_b = bpy.data.objects.new("SharedObjB", mesh_b)
+        shared_mat = bpy.data.materials.new("SharedTexMat")
+        shared_mat.use_nodes = True
+        nt = shared_mat.node_tree
+        bsdf = nt.nodes.get("Principled BSDF")
+
+        img = bpy.data.images.new("SharedDiffImg", width=2, height=2)
+        tex = nt.nodes.new("ShaderNodeTexImage")
+        tex.image = img
+        nt.links.new(tex.outputs["Color"], bsdf.inputs["Base Color"])
+
+        mesh_a.materials.append(shared_mat)
+        mesh_b.materials.append(shared_mat)
+        copied_mat = None
+        try:
+            self.assertGreater(shared_mat.users, 1)
+            self.assertTrue(
+                hero_rigs._tint_existing_material_textures(
+                    obj_a, "IsolatedTintedMat", [0.4, 0.2, 0.1, 1.0], 0.7
+                )
+            )
+            copied_mat = obj_a.data.materials[0]
+            self.assertNotEqual(copied_mat, shared_mat)
+            self.assertEqual(copied_mat.name, "IsolatedTintedMat")
+            self.assertEqual(obj_b.data.materials[0], shared_mat)
+            self.assertEqual(shared_mat.name, "SharedTexMat")
+
+            orig_base_links = [
+                lk for lk in shared_mat.node_tree.links if lk.to_socket == bsdf.inputs["Base Color"]
+            ]
+            self.assertEqual(len(orig_base_links), 1)
+            self.assertEqual(orig_base_links[0].from_node, tex)
+        finally:
+            bpy.data.objects.remove(obj_a, do_unlink=True)
+            bpy.data.objects.remove(obj_b, do_unlink=True)
+            bpy.data.meshes.remove(mesh_a)
+            bpy.data.meshes.remove(mesh_b)
+            if copied_mat is not None:
+                bpy.data.materials.remove(copied_mat)
+            bpy.data.materials.remove(shared_mat)
+            bpy.data.images.remove(img)
+
+    @unittest.skipUnless(_HAS_BPY, "requires Blender bpy")
+    def test_build_cloak_wrap_front_clasp_slot_without_trim(self):
+        bpy = _REAL_BPY
+        arm = bpy.data.armatures.new("CloakNoTrimArm")
+        rig = bpy.data.objects.new("CloakNoTrimRig", arm)
+        col = bpy.data.collections.new("CloakNoTrimCol")
+        bpy.context.scene.collection.objects.link(rig)
+        bpy.context.scene.collection.children.link(col)
+        cloak_obj = None
+        try:
+            bpy.context.view_layer.objects.active = rig
+            bpy.ops.object.mode_set(mode="EDIT")
+            spine = arm.edit_bones.new("spine01")
+            spine.head = (0.0, 0.02, 1.25)
+            spine.tail = (0.0, 0.0, 1.45)
+            neck = arm.edit_bones.new("neck01")
+            neck.head = (0.0, 0.0, 1.45)
+            neck.tail = (0.0, 0.0, 1.50)
+            bpy.ops.object.mode_set(mode="OBJECT")
+            bpy.context.view_layer.update()
+
+            cloak_spec = hero_rigs.validate_hero_spec(
+                _minimal_spec(
+                    Hero=_minimal_hero(
+                        attachments=[
+                            {
+                                "name": "Cloak",
+                                "type": "cloak",
+                                "wrap_front": True,
+                                "rgba": [0.12, 0.14, 0.18, 1.0],
+                                "clasp_rgba": [0.80, 0.62, 0.22],
+                            }
+                        ]
+                    )
+                )
+            )["heroes"]["Hero"]["attachments"][0]
+            cloak_obj = hero_rigs._build_cloak_mesh(
+                "Hero_Cloak", rig, "spine01", cloak_spec, col
+            )
+            self.assertEqual(len(cloak_obj.data.materials), 2)
+            slot_counts = [
+                sum(1 for p in cloak_obj.data.polygons if p.material_index == idx)
+                for idx in range(2)
+            ]
+            self.assertGreater(slot_counts[0], 0)
+            self.assertGreater(slot_counts[1], 0)
+            clasp_bsdf = cloak_obj.data.materials[1].node_tree.nodes.get("Principled BSDF")
+            self.assertAlmostEqual(clasp_bsdf.inputs["Metallic"].default_value, 0.35, places=4)
+        finally:
+            if cloak_obj is not None:
+                mesh_data = cloak_obj.data
+                mats = list(mesh_data.materials)
+                bpy.data.objects.remove(cloak_obj, do_unlink=True)
+                bpy.data.meshes.remove(mesh_data)
+                for m in mats:
+                    bpy.data.materials.remove(m)
+            bpy.data.objects.remove(rig, do_unlink=True)
+            bpy.data.armatures.remove(arm)
+            bpy.data.collections.remove(col)
+
+    @unittest.skipUnless(
+        _HAS_BPY and (hero_rigs.DEFAULT_MPFB_ASSETS_ROOT / "data").is_dir(),
+        "requires Blender bpy and local MPFB2 assets",
+    )
+    def test_real_mpfb2_cloak_wrap_front_clearance_and_tint_texture(self):
+        bpy = _REAL_BPY
+        from mathutils import Vector
+        from mathutils.bvhtree import BVHTree
+
+        def build_world_eval_bvh(mesh_obj):
+            deps = bpy.context.evaluated_depsgraph_get()
+            eval_obj = mesh_obj.evaluated_get(deps)
+            eval_mesh = eval_obj.to_mesh()
+            try:
+                mw = mesh_obj.matrix_world
+                verts = [mw @ v.co for v in eval_mesh.vertices]
+                polys = [list(p.vertices) for p in eval_mesh.polygons]
+                return BVHTree.FromPolygons(verts, polys), verts
+            finally:
+                eval_obj.to_mesh_clear()
+
+        def measure_clearance(mesh_obj, target_bvh):
+            mesh_bvh, m_verts = build_world_eval_bvh(mesh_obj)
+            overlaps = len(target_bvh.overlap(mesh_bvh))
+            dirs = (
+                Vector((1.0, 0.0, 0.0)),
+                Vector((-1.0, 0.0, 0.0)),
+                Vector((0.0, 1.0, 0.0)),
+                Vector((0.0, -1.0, 0.0)),
+                Vector((0.0, 0.0, 1.0)),
+                Vector((0.0, 0.0, -1.0)),
+            )
+            inside = 0
+            for pt in m_verts:
+                votes = 0
+                for d in dirs:
+                    hits = 0
+                    origin = pt + d * 1e-5
+                    for _ in range(32):
+                        loc, _norm, _idx, _dist = target_bvh.ray_cast(origin, d)
+                        if loc is None:
+                            break
+                        hits += 1
+                        origin = loc + d * 1e-5
+                    if hits % 2 == 1:
+                        votes += 1
+                if votes >= 4:
+                    inside += 1
+            return inside, overlaps
+
+        cloak_spec = {
+            "name": "Mantle",
+            "type": "cloak",
+            "hood": True,
+            "wrap_front": True,
+            "yoke_depth": 0.19,
+            "rgba": [0.10, 0.12, 0.15, 1.0],
+            "trim_rgba": [0.65, 0.52, 0.22, 1.0],
+            "clasp_rgba": [0.78, 0.60, 0.20],
+        }
+        tunic_tint = [0.24, 0.26, 0.29, 1.0]
+
+        with TemporaryDirectory() as tmp:
+            for gender in (0.0, 1.0):
+                out_dir = Path(tmp) / f"g_{gender}"
+                spec = hero_rigs.validate_hero_spec(
+                    _minimal_spec(
+                        MantleHero=_minimal_hero(
+                            height_meters=1.72,
+                            macro={"gender": gender},
+                            clothes=[
+                                {
+                                    "asset": "rehmanpolanski_viking_tunic",
+                                    "rgba": tunic_tint,
+                                    "roughness": 0.58,
+                                    "displace": 0.008,
+                                    "subdiv": 1,
+                                    "tint_texture": True,
+                                }
+                            ],
+                            attachments=[cloak_spec],
+                        )
+                    )
+                )["heroes"]["MantleHero"]
+                self.assertEqual(spec["attachments"][0]["clasp_rgba"], [0.78, 0.60, 0.20, 1.0])
+                try:
+                    hero_rigs.build_hero_blend("MantleHero", spec, out_dir)
+                    body = bpy.data.objects["MPFB_MantleHero_body"]
+                    tunic = bpy.data.objects["MPFB_MantleHero_body.rehmanpolanski_viking_tunic"]
+                    cloak = bpy.data.objects["MantleHero_Mantle"]
+
+                    body_bvh, _ = build_world_eval_bvh(body)
+                    tunic_bvh, _ = build_world_eval_bvh(tunic)
+
+                    b_in, b_ov = measure_clearance(cloak, body_bvh)
+                    t_in, t_ov = measure_clearance(cloak, tunic_bvh)
+                    self.assertEqual(b_in, 0, f"gender={gender} bare body inside={b_in}")
+                    self.assertEqual(b_ov, 0, f"gender={gender} bare body overlaps={b_ov}")
+                    self.assertEqual(t_in, 0, f"gender={gender} tunic inside={t_in}")
+                    self.assertEqual(t_ov, 0, f"gender={gender} tunic overlaps={t_ov}")
+
+                    # Cloak material slots: main (0), trim (1), clasp (2) with non-empty polygons
+                    self.assertEqual(len(cloak.data.materials), 3)
+                    slot_counts = [
+                        sum(1 for p in cloak.data.polygons if p.material_index == idx)
+                        for idx in range(3)
+                    ]
+                    self.assertTrue(
+                        all(c > 0 for c in slot_counts),
+                        f"gender={gender} expected non-zero polygons in all 3 slots, got {slot_counts}",
+                    )
+                    clasp_mat = cloak.data.materials[2]
+                    clasp_bsdf = clasp_mat.node_tree.nodes.get("Principled BSDF")
+                    self.assertAlmostEqual(clasp_bsdf.inputs["Metallic"].default_value, 0.35, places=4)
+                    self.assertAlmostEqual(clasp_bsdf.inputs["Roughness"].default_value, 0.28, places=4)
+
+                    # Manifoldness (0 non-manifold edges) and positive signed volume per component
+                    import bmesh
+
+                    bm_check = bmesh.new()
+                    bm_check.from_mesh(cloak.data)
+                    non_manifold = sum(1 for e in bm_check.edges if not e.is_manifold)
+                    self.assertEqual(non_manifold, 0, f"gender={gender} non_manifold={non_manifold}")
+                    bm_check.faces.ensure_lookup_table()
+                    visited_faces = set()
+                    comp_volumes = []
+                    for f in bm_check.faces:
+                        if f.index in visited_faces:
+                            continue
+                        stack = [f]
+                        comp = []
+                        visited_faces.add(f.index)
+                        while stack:
+                            cur = stack.pop()
+                            comp.append(cur)
+                            for edge in cur.edges:
+                                for nf in edge.link_faces:
+                                    if nf.index not in visited_faces:
+                                        visited_faces.add(nf.index)
+                                        stack.append(nf)
+                        vol = 0.0
+                        for cf in comp:
+                            vs = [v.co for v in cf.verts]
+                            for k in range(1, len(vs) - 1):
+                                vol += vs[0].dot(vs[k].cross(vs[k + 1])) / 6.0
+                        comp_volumes.append(vol)
+                    bm_check.free()
+                    self.assertEqual(len(comp_volumes), 3)
+                    for idx, vol in enumerate(comp_volumes):
+                        self.assertGreater(
+                            vol, 0.0, f"gender={gender} component {idx} signed volume={vol}"
+                        )
+
+                    # Tunic texture tint graph preserved TEX_IMAGE and wired MIX(MULTIPLY)
+                    tunic_mat = tunic.data.materials[0]
+                    nt = tunic_mat.node_tree
+                    tex_imgs = [
+                        n for n in nt.nodes
+                        if n.type == "TEX_IMAGE" and n.image and "TUNIC_Viking.png" in n.image.name
+                    ]
+                    self.assertEqual(len(tex_imgs), 1)
+                    bsdf = nt.nodes.get("Principled BSDF")
+                    self.assertAlmostEqual(bsdf.inputs["Roughness"].default_value, 0.58, places=4)
+                    self.assertAlmostEqual(
+                        bsdf.inputs["Specular IOR Level"].default_value, 0.25, places=4
+                    )
+                    base_links = [lk for lk in nt.links if lk.to_socket == bsdf.inputs["Base Color"]]
+                    self.assertEqual(len(base_links), 1)
+                    mix_node = base_links[0].from_node
+                    self.assertEqual(mix_node.type, "MIX")
+                    self.assertEqual(mix_node.data_type, "RGBA")
+                    self.assertEqual(mix_node.blend_type, "MULTIPLY")
+                    self.assertEqual(base_links[0].from_socket.identifier, "Result_Color")
+                    a_links = [
+                        lk
+                        for lk in nt.links
+                        if lk.to_node == mix_node and lk.to_socket.identifier == "A_Color"
+                    ]
+                    self.assertEqual(len(a_links), 1)
+                    factor_sock = next(
+                        s for s in mix_node.inputs if s.identifier == "Factor_Float"
+                    )
+                    self.assertAlmostEqual(factor_sock.default_value, 1.0, places=4)
+                    b_sock = next(s for s in mix_node.inputs if s.identifier == "B_Color")
+                    self.assertEqual([round(c, 4) for c in b_sock.default_value], tunic_tint)
                 finally:
                     bpy.ops.wm.read_factory_settings(use_empty=True)
