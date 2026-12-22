@@ -1,0 +1,58 @@
+{
+  "schema_version": 1,
+  "python_min": "3.12",
+  "venv_packages": {
+    "mflux": "0.25.0",
+    "mlx": "0.32.5",
+    "pillow": "13.0.0"
+  },
+  "default_model": {
+    "id": "z-image-turbo-q8",
+    "model": "z-image-turbo",
+    "repo": "mflux-community/z-image-turbo-mflux-q8",
+    "license": "Apache-2.0",
+    "quantize": null,
+    "guidance": 0.0,
+    "default_steps": 9,
+    "bake_lora": false,
+    "bake_lora_note": "bake_lora MUST be false (--no-bake-lora): baking LoRAs into 8-bit quantized weights truncates ~44% of LoRA updates."
+  },
+  "default_lora_targets": [
+    {
+      "module_path": "layers.{block}.attention.to_q",
+      "blocks": {
+        "start": 0,
+        "end": 30
+      },
+      "rank": 16,
+      "alpha": 16.0
+    },
+    {
+      "module_path": "layers.{block}.attention.to_k",
+      "blocks": {
+        "start": 0,
+        "end": 30
+      },
+      "rank": 16,
+      "alpha": 16.0
+    },
+    {
+      "module_path": "layers.{block}.attention.to_v",
+      "blocks": {
+        "start": 0,
+        "end": 30
+      },
+      "rank": 16,
+      "alpha": 16.0
+    },
+    {
+      "module_path": "layers.{block}.attention.to_out.0",
+      "blocks": {
+        "start": 0,
+        "end": 30
+      },
+      "rank": 16,
+      "alpha": 16.0
+    }
+  ]
+}

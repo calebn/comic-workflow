@@ -10,6 +10,9 @@
 !/runtime/*.py
 !/runtime/*.lock
 !/runtime/*.in
+!/runtime/comfy.json
+!/runtime/mpfb.json
+!/runtime/mflux.json
 !/runtime/README.md
 !/Skills/
 !/Skills/campaign-comic/

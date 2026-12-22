@@ -1,4 +1,5 @@
 import json
+import sys
 import unittest
 from pathlib import Path
 from tempfile import TemporaryDirectory
@@ -181,3 +182,125 @@ class WorkspaceTest(unittest.TestCase):
             env = run.call_args.kwargs["env"]
             self.assertEqual(env["DVC_GLOBAL_CONFIG_DIR"], env["DVC_SYSTEM_CONFIG_DIR"])
             self.assertIn("acl = private", (self.studio / ".dvc/config").read_text())
+
+    def test_comfy_dispatch_works_without_managed_storage(self):
+        import comfy
+
+        (self.campaign / "production.json").write_text(json.dumps({"edition": "Issues/001"}))
+        with patch.object(comfy, "cli", return_value=0) as cli_mock:
+            ws.main(self.studio, ["comfy", "status", "--profile", "flux-schnell-gguf"])
+            cli_mock.assert_called_once_with(
+                self.studio, ["status", "--profile", "flux-schnell-gguf"]
+            )
+
+        with patch.object(comfy, "cli", return_value=1):
+            with self.assertRaises(SystemExit) as exc_ctx:
+                ws.main(self.studio, ["comfy", "status"])
+            self.assertEqual(exc_ctx.exception.code, 1)
+
+    def test_doctor_reports_comfy_status(self):
+        import io
+        from contextlib import redirect_stdout
+        import comfy
+
+        config = {"edition": "Issues/001", "proof_page": "01"}
+        with (
+            patch.object(ws, "check_profiles"),
+            patch.object(ws.shutil, "which", return_value="/usr/bin/true"),
+            patch.object(ws, "run"),
+            patch.object(ws, "blender_ready", return_value=False),
+            patch.object(comfy, "ready", side_effect=[False, True]),
+        ):
+            buf1 = io.StringIO()
+            with redirect_stdout(buf1):
+                ws.doctor(self.studio, config)
+            self.assertIn(
+                "ComfyUI environment: optional, run ./comic comfy setup",
+                buf1.getvalue(),
+            )
+
+            buf2 = io.StringIO()
+            with redirect_stdout(buf2):
+                ws.doctor(self.studio, config)
+            self.assertIn("ComfyUI environment: installed", buf2.getvalue())
+
+    def test_doctor_and_install_work_without_comfy_module(self):
+        import io
+        from contextlib import redirect_stdout
+
+        config = {"edition": "Issues/001", "proof_page": "01"}
+        with (
+            patch.dict(sys.modules, {"comfy": None}),
+            patch.object(ws, "check_profiles"),
+            patch.object(ws.shutil, "which", return_value="/usr/bin/true"),
+            patch.object(ws, "run") as run_mock,
+            patch.object(ws, "blender_ready", return_value=False),
+            patch.object(ws, "find_uv", return_value="/usr/bin/uv"),
+        ):
+            ws.install(self.studio, "lettering", "3.12")
+            self.assertEqual(run_mock.call_count, 2)
+
+            buf = io.StringIO()
+            with redirect_stdout(buf):
+                ws.doctor(self.studio, config)
+            self.assertIn(
+                "ComfyUI environment: optional, run ./comic comfy setup",
+                buf.getvalue(),
+            )
+
+    def test_mpfb_dispatch_works_without_managed_storage(self):
+        import mpfb
+
+        (self.campaign / "production.json").write_text(json.dumps({"edition": "Issues/001"}))
+        with patch.object(mpfb, "cli", return_value=0) as cli_mock:
+            ws.main(self.studio, ["mpfb", "setup", "--skip-assets"])
+            cli_mock.assert_called_once_with(
+                self.studio, ["setup", "--skip-assets"]
+            )
+
+        with patch.object(mpfb, "cli", return_value=1):
+            with self.assertRaises(SystemExit) as exc_ctx:
+                ws.main(self.studio, ["mpfb", "status"])
+            self.assertEqual(exc_ctx.exception.code, 1)
+
+    def test_doctor_reports_mpfb_status_and_handles_missing_module(self):
+        import io
+        from contextlib import redirect_stdout
+        import mpfb
+
+        config = {"edition": "Issues/001", "proof_page": "01"}
+        with (
+            patch.object(ws, "check_profiles"),
+            patch.object(ws.shutil, "which", return_value="/usr/bin/true"),
+            patch.object(ws, "run"),
+            patch.object(ws, "blender_ready", return_value=False),
+            patch.dict(sys.modules, {"comfy": None}),
+            patch.object(mpfb, "ready", side_effect=[False, True]),
+        ):
+            buf1 = io.StringIO()
+            with redirect_stdout(buf1):
+                ws.doctor(self.studio, config)
+            self.assertIn(
+                "MPFB2 environment: optional, run ./comic mpfb setup",
+                buf1.getvalue(),
+            )
+
+            buf2 = io.StringIO()
+            with redirect_stdout(buf2):
+                ws.doctor(self.studio, config)
+            self.assertIn("MPFB2 environment: installed", buf2.getvalue())
+
+        with (
+            patch.dict(sys.modules, {"comfy": None, "mpfb": None}),
+            patch.object(ws, "check_profiles"),
+            patch.object(ws.shutil, "which", return_value="/usr/bin/true"),
+            patch.object(ws, "run"),
+            patch.object(ws, "blender_ready", return_value=False),
+        ):
+            buf3 = io.StringIO()
+            with redirect_stdout(buf3):
+                ws.doctor(self.studio, config)
+            self.assertIn(
+                "MPFB2 environment: optional, run ./comic mpfb setup",
+                buf3.getvalue(),
+            )
