@@ -460,6 +460,219 @@ class HeroRigsValidationTests(unittest.TestCase):
         self.assertGreater(ear["drops"][0]["thickness"], 0.0005)
         self.assertEqual(hero_rigs.validate_hero_spec(spec), spec)
 
+    def test_new_attachments_and_options_validation_and_defaults(self):
+        spec = hero_rigs.validate_hero_spec(
+            _minimal_spec(
+                Aethelgard=_minimal_hero(
+                    hair={"asset": "bob01", "rgba": [0.15, 0.1, 0.08, 1.0], "tuck_ears": True},
+                    attachments=[
+                        {
+                            "name": "BlackHat",
+                            "type": "blend",
+                            "blend_path": "props/hat.blend",
+                            "smooth_shading": True,
+                        },
+                        {
+                            "name": "CrimsonScarf",
+                            "type": "scarf",
+                            "rgba": [0.48, 0.05, 0.06, 1.0],
+                            "trim_rgba": [0.85, 0.65, 0.15],
+                            "tail_length": 0.55,
+                        },
+                        {
+                            "name": "GoldBangles",
+                            "type": "cuffs",
+                            "rgba": [0.92, 0.70, 0.18],
+                            "metallic": 0.22,
+                        },
+                        {
+                            "name": "SingleBracer",
+                            "type": "cuffs",
+                            "mirror": False,
+                            "side": "L",
+                            "count": 1,
+                            "start_frac": 0.60,
+                            "end_frac": 0.60,
+                            "band_width": 0.11,
+                            "rgba": [0.22, 0.12, 0.06, 1.0],
+                        },
+                        {
+                            "name": "LeatherHarness",
+                            "type": "harness",
+                            "pouch_side": "R",
+                            "rgba": [0.20, 0.10, 0.05],
+                        },
+                        {
+                            "name": "CoinTrim",
+                            "type": "bodice_ornaments",
+                            "rows": [
+                                {"z_offset": 0.05, "accent_every": 3},
+                                {
+                                    "z_offset": -0.10,
+                                    "sag": 0.04,
+                                    "y_front": -0.16,
+                                    "x_span": 0.12,
+                                    "count": 11,
+                                    "radius": 0.01,
+                                    "accent_every": 0,
+                                },
+                            ],
+                            "rgba": [0.92, 0.70, 0.18, 1.0],
+                        },
+                        {
+                            "name": "QuiverAndBow",
+                            "type": "archery_carry",
+                            "quiver_rgba": [0.22, 0.11, 0.06],
+                            "bow_rgba": [0.35, 0.20, 0.09],
+                        },
+                    ],
+                ),
+                BareHair=_minimal_hero(
+                    hair={"asset": "bob01", "rgba": [0.15, 0.1, 0.08, 1.0]},
+                    attachments=[
+                        {
+                            "name": "PlainBlend",
+                            "type": "blend",
+                            "blend_path": "props/a.blend",
+                        },
+                        {
+                            "name": "PlainScarf",
+                            "type": "scarf",
+                            "rgba": [0.4, 0.1, 0.1, 1.0],
+                        },
+                    ],
+                ),
+            )
+        )
+        h = spec["heroes"]["Aethelgard"]
+        self.assertTrue(h["hair"]["tuck_ears"])
+        self.assertFalse(spec["heroes"]["BareHair"]["hair"]["tuck_ears"])
+
+        by_name = {a["name"]: a for a in h["attachments"]}
+        self.assertTrue(by_name["BlackHat"]["smooth_shading"])
+        self.assertFalse(spec["heroes"]["BareHair"]["attachments"][0]["smooth_shading"])
+        self.assertEqual(by_name["CrimsonScarf"]["trim_rgba"], [0.85, 0.65, 0.15, 1.0])
+        self.assertEqual(by_name["CrimsonScarf"]["tail_length"], 0.55)
+        self.assertEqual(spec["heroes"]["BareHair"]["attachments"][1]["tail_length"], 0.0)
+        self.assertNotIn("trim_rgba", spec["heroes"]["BareHair"]["attachments"][1])
+
+        bangles = by_name["GoldBangles"]
+        self.assertEqual(bangles["layer"], "underlayer")
+        self.assertEqual(bangles["bone"], "lowerarm02")
+        self.assertTrue(bangles["mirror"])
+        self.assertEqual(bangles["side"], "R")
+        self.assertEqual(bangles["count"], 4)
+        self.assertEqual(bangles["radius"], 0.030)
+        self.assertEqual(bangles["band_width"], 0.007)
+        self.assertEqual(bangles["start_frac"], 0.55)
+        self.assertEqual(bangles["end_frac"], 0.88)
+        self.assertEqual(bangles["rgba"], [0.92, 0.70, 0.18, 1.0])
+        self.assertEqual(bangles["metallic"], 0.22)
+        self.assertEqual(bangles["roughness"], 0.75)
+
+        bracer = by_name["SingleBracer"]
+        self.assertFalse(bracer["mirror"])
+        self.assertEqual(bracer["side"], "L")
+        self.assertEqual(bracer["count"], 1)
+
+        harness = by_name["LeatherHarness"]
+        self.assertEqual(harness["layer"], "outerwear")
+        self.assertEqual(harness["bone"], "spine01")
+        self.assertTrue(harness["cross_strap"])
+        self.assertEqual(harness["strap_side"], "R")
+        self.assertTrue(harness["waist_belt"])
+        self.assertEqual(harness["pouch_side"], "R")
+        self.assertEqual(harness["buckle_rgba"], [0.72, 0.50, 0.14, 1.0])
+
+        bodice = by_name["CoinTrim"]
+        self.assertEqual(bodice["layer"], "props")
+        self.assertEqual(bodice["bone"], "spine01")
+        self.assertEqual(bodice["accent_rgba"], [0.75, 0.04, 0.06, 1.0])
+        self.assertEqual(bodice["rows"][0]["count"], 9)
+        self.assertEqual(bodice["rows"][0]["sag"], 0.02)
+        self.assertEqual(bodice["rows"][0]["y_front"], -0.22)
+
+        archery = by_name["QuiverAndBow"]
+        self.assertEqual(archery["layer"], "props")
+        self.assertEqual(archery["bone"], "spine01")
+        self.assertEqual(archery["side"], "L")
+        self.assertEqual(archery["quiver_length"], 0.50)
+        self.assertEqual(archery["bow_length"], 1.18)
+        self.assertEqual(archery["fletching_rgba"], [0.78, 0.74, 0.64, 1.0])
+
+        # Idempotent re-validation
+        self.assertEqual(hero_rigs.validate_hero_spec(spec), spec)
+
+    def test_rejects_bad_new_attachment_and_hair_options(self):
+        for bad_tuck in ("yes", 1, []):
+            with self.assertRaises(ValueError):
+                hero_rigs.validate_hero_spec(
+                    _minimal_spec(
+                        Ru=_minimal_hero(
+                            hair={"asset": "bob01", "rgba": [0.1, 0.1, 0.1, 1.0], "tuck_ears": bad_tuck}
+                        )
+                    )
+                )
+
+        bad_atts = [
+            {"name": "p", "type": "blend", "blend_path": "a.blend", "smooth_shading": "yes"},
+            {"name": "s", "type": "scarf", "rgba": [1, 0, 0, 1], "tail_length": -0.1},
+            {"name": "s", "type": "scarf", "rgba": [1, 0, 0, 1], "tail_length": 1.3},
+            {"name": "s", "type": "scarf", "rgba": [1, 0, 0, 1], "tail_length": True},
+            {"name": "s", "type": "scarf", "rgba": [1, 0, 0, 1], "trim_rgba": [1, 0]},
+            {"name": "c", "type": "cuffs", "rgba": [1, 1, 1], "mirror": "yes"},
+            {"name": "c", "type": "cuffs", "rgba": [1, 1, 1], "side": "M"},
+            {"name": "c", "type": "cuffs", "rgba": [1, 1, 1], "count": 0},
+            {"name": "c", "type": "cuffs", "rgba": [1, 1, 1], "count": 9},
+            {"name": "c", "type": "cuffs", "rgba": [1, 1, 1], "count": True},
+            {"name": "c", "type": "cuffs", "rgba": [1, 1, 1], "radius": 0.01},
+            {"name": "c", "type": "cuffs", "rgba": [1, 1, 1], "radius": 0.09},
+            {"name": "c", "type": "cuffs", "rgba": [1, 1, 1], "band_width": 0.002},
+            {"name": "c", "type": "cuffs", "rgba": [1, 1, 1], "band_width": 0.15},
+            {"name": "c", "type": "cuffs", "rgba": [1, 1, 1], "start_frac": 0.8, "end_frac": 0.6},
+            {"name": "c", "type": "cuffs", "rgba": [1, 1, 1], "count": 2, "start_frac": 0.6, "end_frac": 0.6},
+            {"name": "c", "type": "cuffs", "rgba": [1, 1, 1], "bone": "lowerarm02.R"},
+            {"name": "c", "type": "cuffs", "rgba": [1, 1, 1], "bone": "lowerarm02.L"},
+            {"name": "c", "type": "cuffs", "rgba": [1, 1, 1], "radius": float("nan")},
+            {"name": "c", "type": "cuffs", "rgba": [1, 1, 1], "start_frac": True},
+            {"name": "c", "type": "cuffs", "rgba": [1, 1, 1], "metallic": 1.1},
+            {"name": "h", "type": "harness", "rgba": [0.2, 0.1, 0.1], "cross_strap": "yes"},
+            {"name": "h", "type": "harness", "rgba": [0.2, 0.1, 0.1], "waist_belt": 1},
+            {"name": "h", "type": "harness", "rgba": [0.2, 0.1, 0.1], "cross_strap": False, "waist_belt": False, "pouch_side": None},
+            {"name": "h", "type": "harness", "rgba": [0.2, 0.1, 0.1], "strap_side": "C"},
+            {"name": "h", "type": "harness", "rgba": [0.2, 0.1, 0.1], "pouch_side": "X"},
+            {"name": "h", "type": "harness", "rgba": [0.2, 0.1, 0.1], "chest_radius": 0.09},
+            {"name": "h", "type": "harness", "rgba": [0.2, 0.1, 0.1], "chest_radius": float("inf")},
+            {"name": "h", "type": "harness", "rgba": [0.2, 0.1, 0.1], "chest_radius": True},
+            {"name": "h", "type": "harness", "rgba": [0.2, 0.1, 0.1], "waist_radius": 0.31},
+            {"name": "h", "type": "harness", "rgba": [0.2, 0.1, 0.1], "strap_width": 0.01},
+            {"name": "h", "type": "harness", "rgba": [0.2, 0.1, 0.1], "belt_width": 0.11},
+            {"name": "h", "type": "harness", "rgba": [0.2, 0.1, 0.1], "buckle_rgba": [2.0, 0, 0]},
+            {"name": "b", "type": "bodice_ornaments", "rgba": [1, 1, 1], "rows": []},
+            {"name": "b", "type": "bodice_ornaments", "rgba": [1, 1, 1], "rows": [{}]},
+            {"name": "b", "type": "bodice_ornaments", "rgba": [1, 1, 1], "rows": [{"z_offset": -0.7}]},
+            {"name": "b", "type": "bodice_ornaments", "rgba": [1, 1, 1], "rows": [{"z_offset": float("nan")}]},
+            {"name": "b", "type": "bodice_ornaments", "rgba": [1, 1, 1], "rows": [{"z_offset": True}]},
+            {"name": "b", "type": "bodice_ornaments", "rgba": [1, 1, 1], "rows": [{"z_offset": 0.0, "y_front": -0.01}]},
+            {"name": "b", "type": "bodice_ornaments", "rgba": [1, 1, 1], "rows": [{"z_offset": 0.0, "y_front": -0.45}]},
+            {"name": "b", "type": "bodice_ornaments", "rgba": [1, 1, 1], "rows": [{"z_offset": 0.0, "y_front": float("inf")}]},
+            {"name": "b", "type": "bodice_ornaments", "rgba": [1, 1, 1], "rows": [{"z_offset": 0.0, "count": 1}]},
+            {"name": "b", "type": "bodice_ornaments", "rgba": [1, 1, 1], "rows": [{"z_offset": 0.0, "accent_every": 13}]},
+            {"name": "b", "type": "bodice_ornaments", "rgba": [1, 1, 1], "rows": [{"z_offset": 0.0}], "accent_rgba": [1, 2, 0]},
+            {"name": "a", "type": "archery_carry", "quiver_rgba": [0.2, 0.1, 0.1], "bow_rgba": [0.3, 0.2, 0.1], "side": "M"},
+            {"name": "a", "type": "archery_carry", "quiver_rgba": [0.2, 0.1, 0.1], "bow_rgba": [0.3, 0.2, 0.1], "quiver_length": 0.2},
+            {"name": "a", "type": "archery_carry", "quiver_rgba": [0.2, 0.1, 0.1], "bow_rgba": [0.3, 0.2, 0.1], "quiver_length": float("nan")},
+            {"name": "a", "type": "archery_carry", "quiver_rgba": [0.2, 0.1, 0.1], "bow_rgba": [0.3, 0.2, 0.1], "bow_length": True},
+            {"name": "a", "type": "archery_carry", "quiver_rgba": [0.2, 0.1, 0.1], "bow_rgba": [0.3, 0.2, 0.1], "bow_length": 1.6},
+            {"name": "a", "type": "archery_carry", "quiver_rgba": [0.2, 0.1, 0.1], "bow_rgba": [0.3, 0.2, 0.1], "fletching_rgba": [1, 0]},
+        ]
+        for att in bad_atts:
+            with self.subTest(att=att):
+                with self.assertRaises(ValueError):
+                    hero_rigs.validate_hero_spec(
+                        _minimal_spec(Ru=_minimal_hero(attachments=[att]))
+                    )
+
 
 class HeroRigsLookupAndHelperTests(unittest.TestCase):
     def test_resolve_mpfb_data_priority(self):
@@ -1565,3 +1778,543 @@ class HeroRigsLookupAndHelperTests(unittest.TestCase):
             bpy.data.meshes.remove(mesh)
             for m in (mat_gold, mat_gold_dup, mat_horn, mat_other, mat_diffuse):
                 bpy.data.materials.remove(m)
+
+    def test_tuck_hair_behind_ears_pure_logic_and_dispatch(self):
+        class FakeVec:
+            def __init__(self, x, y, z):
+                self.x = x
+                self.y = y
+                self.z = z
+
+        updated = []
+
+        class FakeHairData:
+            def __init__(self, verts):
+                self.vertices = verts
+
+            def update(self):
+                updated.append(True)
+
+        head_local = (0.0, -0.04, 1.50)
+        v_left_ear = SimpleNamespace(co=FakeVec(0.08, -0.03, 1.52))
+        v_right_ear = SimpleNamespace(co=FakeVec(-0.08, 0.0, 1.51))
+        v_falloff = SimpleNamespace(co=FakeVec(0.0465, -0.03, 1.52))  # inside ax=(0.025, 0.068) ramp
+        v_top_crown = SimpleNamespace(co=FakeVec(0.08, -0.02, 1.65))  # rz > 0.135 -> untouched
+        v_bangs = SimpleNamespace(co=FakeVec(0.02, -0.05, 1.52))  # abs(rx) < 0.025 -> untouched
+        hair_obj = SimpleNamespace(
+            data=FakeHairData([v_left_ear, v_right_ear, v_falloff, v_top_crown, v_bangs])
+        )
+        rig = SimpleNamespace(
+            name="FakeRig",
+            data=SimpleNamespace(bones={"head": SimpleNamespace(head_local=head_local)}),
+        )
+
+        moved = hero_rigs._tuck_hair_behind_ears(hair_obj, rig)
+        self.assertEqual(moved, 3)
+        self.assertEqual(len(updated), 1)
+        self.assertAlmostEqual(v_left_ear.co.x, 0.08 - 0.016, places=6)
+        self.assertAlmostEqual(v_left_ear.co.y, -0.03 + 0.038, places=6)
+        self.assertAlmostEqual(v_right_ear.co.x, -0.08 + 0.016, places=6)
+        self.assertAlmostEqual(v_right_ear.co.y, 0.0 + 0.038, places=6)
+        falloff_dx = v_falloff.co.x - 0.0465
+        falloff_dy = v_falloff.co.y - (-0.03)
+        self.assertGreater(abs(falloff_dx), 0.0)
+        self.assertLess(abs(falloff_dx), 0.016)
+        self.assertGreater(falloff_dy, 0.0)
+        self.assertLess(falloff_dy, 0.038)
+        self.assertAlmostEqual(v_top_crown.co.x, 0.08, places=6)
+        self.assertAlmostEqual(v_top_crown.co.y, -0.02, places=6)
+        self.assertAlmostEqual(v_bangs.co.x, 0.02, places=6)
+        self.assertAlmostEqual(v_bangs.co.y, -0.05, places=6)
+
+        no_head_rig = SimpleNamespace(
+            name="NoHeadRig",
+            data=SimpleNamespace(bones={"spine01": SimpleNamespace(head_local=(0.0, 0.0, 1.0))}),
+        )
+        with self.assertRaises(ValueError):
+            hero_rigs._tuck_hair_behind_ears(hair_obj, no_head_rig)
+
+    @unittest.skipUnless(_HAS_BPY, "requires Blender bpy")
+    def test_append_blend_attachment_smooth_shading_real_bpy(self):
+        bpy = _REAL_BPY
+        with TemporaryDirectory() as tmp:
+            blend_file = Path(tmp) / "flat_hat.blend"
+            bpy.ops.wm.read_factory_settings(use_empty=True)
+            bpy.ops.mesh.primitive_cube_add(size=0.2)
+            cube = bpy.context.active_object
+            cube.name = "FlatHatMesh"
+            for p in cube.data.polygons:
+                p.use_smooth = False
+            bpy.ops.wm.save_as_mainfile(filepath=str(blend_file))
+
+            bpy.ops.wm.read_factory_settings(use_empty=True)
+            arm = bpy.data.armatures.new("TestHatArm")
+            rig = bpy.data.objects.new("TestHatRig", arm)
+            col = bpy.data.collections.new("TestHatProps")
+            bpy.context.scene.collection.objects.link(rig)
+            bpy.context.scene.collection.children.link(col)
+            bpy.context.view_layer.objects.active = rig
+            bpy.ops.object.mode_set(mode="EDIT")
+            bone = arm.edit_bones.new("head")
+            bone.head = (0.0, 0.0, 1.5)
+            bone.tail = (0.0, 0.0, 1.7)
+            bpy.ops.object.mode_set(mode="OBJECT")
+
+            try:
+                spec_smooth = hero_rigs.validate_hero_spec(
+                    _minimal_spec(
+                        Wulfric=_minimal_hero(
+                            attachments=[
+                                {
+                                    "name": "SmoothHat",
+                                    "type": "blend",
+                                    "blend_path": "flat_hat.blend",
+                                    "smooth_shading": True,
+                                }
+                            ]
+                        )
+                    )
+                )["heroes"]["Wulfric"]["attachments"][0]
+                objs_smooth = hero_rigs._append_blend_attachment(
+                    spec_smooth, rig, "head", col, Path(tmp)
+                )
+                self.assertEqual(len(objs_smooth), 1)
+                self.assertTrue(all(p.use_smooth for p in objs_smooth[0].data.polygons))
+
+                spec_flat = dict(spec_smooth, name="FlatHat", smooth_shading=False)
+                objs_flat = hero_rigs._append_blend_attachment(
+                    spec_flat, rig, "head", col, Path(tmp)
+                )
+                self.assertTrue(all(not p.use_smooth for p in objs_flat[0].data.polygons))
+            finally:
+                bpy.ops.wm.read_factory_settings(use_empty=True)
+
+    @unittest.skipUnless(_HAS_BPY, "requires Blender bpy")
+    def test_scarf_cuffs_harness_bodice_archery_builders_real_bpy(self):
+        bpy = _REAL_BPY
+        bpy.ops.wm.read_factory_settings(use_empty=True)
+        arm = bpy.data.armatures.new("PartyTestArm")
+        rig = bpy.data.objects.new("PartyTestRig", arm)
+        col = bpy.data.collections.new("PartyTestProps")
+        bpy.context.scene.collection.objects.link(rig)
+        bpy.context.scene.collection.children.link(col)
+
+        bpy.context.view_layer.objects.active = rig
+        bpy.ops.object.mode_set(mode="EDIT")
+        bones_def = {
+            "head": ((0.0, -0.04, 1.51), (0.0, -0.04, 1.66)),
+            "neck01": ((0.0, -0.005, 1.41), (0.0, -0.016, 1.44)),
+            "spine01": ((0.0, 0.019, 1.24), (0.0, -0.005, 1.41)),
+            "spine05": ((0.0, -0.013, 0.87), (0.0, 0.025, 0.95)),
+            "clavicle.R": ((-0.023, -0.022, 1.34), (-0.099, -0.022, 1.36)),
+            "clavicle.L": ((0.023, -0.022, 1.34), (0.099, -0.022, 1.36)),
+            "lowerarm02.R": ((-0.39, -0.10, 1.08), (-0.45, -0.18, 1.02)),
+            "lowerarm02.L": ((0.39, -0.10, 1.08), (0.45, -0.18, 1.02)),
+        }
+        for bname, (head, tail) in bones_def.items():
+            eb = arm.edit_bones.new(bname)
+            eb.head = head
+            eb.tail = tail
+        bpy.ops.object.mode_set(mode="OBJECT")
+        bpy.context.view_layer.update()
+
+        try:
+            validated = hero_rigs.validate_hero_spec(
+                _minimal_spec(
+                    Hero=_minimal_hero(
+                        attachments=[
+                            {
+                                "name": "PlainScarf",
+                                "type": "scarf",
+                                "rgba": [0.48, 0.06, 0.07, 1.0],
+                            },
+                            {
+                                "name": "TrimmedScarf",
+                                "type": "scarf",
+                                "rgba": [0.48, 0.06, 0.07, 1.0],
+                                "trim_rgba": [0.88, 0.68, 0.16],
+                                "tail_length": 0.55,
+                            },
+                            {
+                                "name": "RuBangles",
+                                "type": "cuffs",
+                                "count": 4,
+                                "band_width": 0.007,
+                                "metallic": 0.22,
+                                "rgba": [0.92, 0.70, 0.18],
+                            },
+                            {
+                                "name": "LeftBracer",
+                                "type": "cuffs",
+                                "mirror": False,
+                                "side": "L",
+                                "count": 1,
+                                "start_frac": 0.35,
+                                "end_frac": 0.80,
+                                "band_width": 0.11,
+                                "rgba": [0.22, 0.12, 0.06],
+                            },
+                            {
+                                "name": "RangerHarness",
+                                "type": "harness",
+                                "cross_strap": True,
+                                "strap_side": "R",
+                                "waist_belt": True,
+                                "pouch_side": "R",
+                                "rgba": [0.20, 0.10, 0.05],
+                            },
+                            {
+                                "name": "WaistBeltOnly",
+                                "type": "harness",
+                                "cross_strap": False,
+                                "waist_belt": True,
+                                "rgba": [0.20, 0.10, 0.05],
+                            },
+                            {
+                                "name": "RuCoins",
+                                "type": "bodice_ornaments",
+                                "rows": [
+                                    {"z_offset": 0.02, "count": 9, "accent_every": 3},
+                                ],
+                                "rgba": [0.92, 0.70, 0.18],
+                            },
+                            {
+                                "name": "UnreachableAccentCoins",
+                                "type": "bodice_ornaments",
+                                "rows": [
+                                    {"z_offset": 0.02, "count": 2, "accent_every": 5},
+                                ],
+                                "rgba": [0.92, 0.70, 0.18],
+                            },
+                            {
+                                "name": "AethelgardArchery",
+                                "type": "archery_carry",
+                                "side": "L",
+                                "quiver_rgba": [0.24, 0.12, 0.06],
+                                "bow_rgba": [0.35, 0.20, 0.09],
+                            },
+                        ]
+                    )
+                )
+            )["heroes"]["Hero"]["attachments"]
+            by_name = {a["name"]: a for a in validated}
+
+            plain_scarf = hero_rigs._build_scarf_mesh(
+                "Hero_PlainScarf", rig, "neck01", by_name["PlainScarf"], col
+            )
+            trimmed_scarf = hero_rigs._build_scarf_mesh(
+                "Hero_TrimmedScarf", rig, "neck01", by_name["TrimmedScarf"], col
+            )
+            self.assertEqual(len(plain_scarf.data.materials), 1)
+            self.assertEqual(len(trimmed_scarf.data.materials), 2)
+            self.assertEqual(trimmed_scarf.data.materials[1].name, "Hero_TrimmedScarf_trim_mat")
+            self.assertEqual({p.material_index for p in trimmed_scarf.data.polygons}, {0, 1})
+            self.assertGreater(
+                len(trimmed_scarf.data.vertices), len(plain_scarf.data.vertices)
+            )
+            self.assertLess(
+                min(v.co.z for v in trimmed_scarf.data.vertices),
+                min(v.co.z for v in plain_scarf.data.vertices) - 0.35,
+            )
+            self.assertEqual(trimmed_scarf.parent_bone, "neck01")
+
+            bangles = hero_rigs._build_cuffs_mesh(
+                "Hero_RuBangles", rig, by_name["RuBangles"], col
+            )
+            self.assertEqual(len(bangles), 2)
+            self.assertEqual(bangles[0].parent_bone, "lowerarm02.R")
+            self.assertEqual(bangles[1].parent_bone, "lowerarm02.L")
+            self.assertGreater(len(bangles[0].data.polygons), 100)
+            bracer = hero_rigs._build_cuffs_mesh(
+                "Hero_LeftBracer", rig, by_name["LeftBracer"], col
+            )
+            self.assertEqual(len(bracer), 1)
+            self.assertEqual(bracer[0].parent_bone, "lowerarm02.L")
+
+            harness = hero_rigs._build_harness_mesh(
+                "Hero_RangerHarness", rig, "spine01", by_name["RangerHarness"], col
+            )
+            self.assertEqual(harness.parent_bone, "spine01")
+            self.assertEqual(len(harness.data.materials), 2)
+            self.assertEqual({p.material_index for p in harness.data.polygons}, {0, 1})
+            # Right hip pouch sits at negative X outside waist_radius
+            self.assertLess(min(v.co.x for v in harness.data.vertices), -0.18)
+
+            belt_only = hero_rigs._build_harness_mesh(
+                "Hero_WaistBeltOnly", rig, "spine01", by_name["WaistBeltOnly"], col
+            )
+            self.assertEqual(belt_only.parent_bone, "spine05")
+
+            bodice = hero_rigs._build_bodice_ornaments_mesh(
+                "Hero_RuCoins", rig, "spine01", by_name["RuCoins"], col
+            )
+            self.assertEqual(bodice.parent_bone, "spine01")
+            self.assertEqual(len(bodice.data.materials), 2)
+            self.assertEqual({p.material_index for p in bodice.data.polygons}, {0, 1})
+            self.assertTrue(all(v.co.y < 0.0 for v in bodice.data.vertices))
+
+            unaccented = hero_rigs._build_bodice_ornaments_mesh(
+                "Hero_UnreachableAccentCoins",
+                rig,
+                "spine01",
+                by_name["UnreachableAccentCoins"],
+                col,
+            )
+            self.assertEqual(len(unaccented.data.materials), 1)
+            self.assertEqual({p.material_index for p in unaccented.data.polygons}, {0})
+
+            archery = hero_rigs._build_archery_carry_mesh(
+                "Hero_AethelgardArchery", rig, "spine01", by_name["AethelgardArchery"], col
+            )
+            self.assertEqual(archery.parent_bone, "spine01")
+            self.assertEqual(len(archery.data.materials), 3)
+            self.assertEqual({p.material_index for p in archery.data.polygons}, {0, 1, 2})
+            # Behind back (+Y) and bow extends outside quiver on anatomical left (+X)
+            self.assertTrue(all(v.co.y > 0.05 for v in archery.data.vertices))
+            self.assertGreater(max(v.co.x for v in archery.data.vertices), 0.22)
+        finally:
+            bpy.ops.wm.read_factory_settings(use_empty=True)
+
+    @unittest.skipUnless(
+        _HAS_BPY and (hero_rigs.DEFAULT_MPFB_ASSETS_ROOT / "data").is_dir(),
+        "requires Blender bpy and local MPFB2 assets",
+    )
+    def test_build_hero_blend_real_mpfb2_tuck_ears_and_new_attachments(self):
+        bpy = _REAL_BPY
+        with TemporaryDirectory() as tmp:
+            out_dir = Path(tmp) / "out"
+            spec = hero_rigs.validate_hero_spec(
+                _minimal_spec(
+                    Aethelgard=_minimal_hero(
+                        height_meters=1.72,
+                        hair={
+                            "asset": "bob01",
+                            "rgba": [0.16, 0.11, 0.08, 1.0],
+                            "tuck_ears": True,
+                        },
+                        attachments=[
+                            {
+                                "name": "Scarf",
+                                "type": "scarf",
+                                "rgba": [0.48, 0.06, 0.07, 1.0],
+                                "trim_rgba": [0.85, 0.65, 0.15],
+                                "tail_length": 0.45,
+                            },
+                            {
+                                "name": "Bangles",
+                                "type": "cuffs",
+                                "count": 4,
+                                "rgba": [0.92, 0.70, 0.18],
+                                "metallic": 0.22,
+                            },
+                            {
+                                "name": "Harness",
+                                "type": "harness",
+                                "pouch_side": "L",
+                                "rgba": [0.22, 0.12, 0.06],
+                            },
+                            {
+                                "name": "Coins",
+                                "type": "bodice_ornaments",
+                                "rows": [{"z_offset": 0.02, "accent_every": 3}],
+                                "rgba": [0.92, 0.70, 0.18],
+                            },
+                            {
+                                "name": "Archery",
+                                "type": "archery_carry",
+                                "quiver_rgba": [0.22, 0.12, 0.06],
+                                "bow_rgba": [0.35, 0.20, 0.09],
+                            },
+                        ],
+                    )
+                )
+            )
+            try:
+                tuck_counts = []
+                orig_tuck = hero_rigs._tuck_hair_behind_ears
+
+                def spy_tuck(hair_obj, rig):
+                    count = orig_tuck(hair_obj, rig)
+                    tuck_counts.append(count)
+                    return count
+
+                with patch.object(hero_rigs, "_tuck_hair_behind_ears", side_effect=spy_tuck):
+                    entry = hero_rigs.build_hero_blend(
+                        "Aethelgard",
+                        spec["heroes"]["Aethelgard"],
+                        out_dir,
+                    )
+                self.assertTrue(Path(entry["blend"]).is_file())
+                self.assertEqual(len(tuck_counts), 1)
+                self.assertGreater(tuck_counts[0], 0)
+                # body + eyes + eyebrows + hair + scarf + 2 cuffs + harness + coins + archery = 10
+                self.assertGreaterEqual(entry["mesh_count"], 10)
+            finally:
+                bpy.ops.wm.read_factory_settings(use_empty=True)
+
+    @unittest.skipUnless(
+        _HAS_BPY and (hero_rigs.DEFAULT_MPFB_ASSETS_ROOT / "data").is_dir(),
+        "requires Blender bpy and local MPFB2 assets",
+    )
+    def test_real_mpfb2_ear_tuck_edge_bound_and_zero_chest_torso_clipping(self):
+        bpy = _REAL_BPY
+        from mathutils import Vector
+        from mathutils.bvhtree import BVHTree
+
+        def build_world_body_bvh(body_obj):
+            deps = bpy.context.evaluated_depsgraph_get()
+            eval_body = body_obj.evaluated_get(deps)
+            body_mesh = eval_body.to_mesh()
+            try:
+                bm_mw = body_obj.matrix_world
+                b_verts = [bm_mw @ v.co for v in body_mesh.vertices]
+                b_polys = [list(p.vertices) for p in body_mesh.polygons]
+                return BVHTree.FromPolygons(b_verts, b_polys)
+            finally:
+                eval_body.to_mesh_clear()
+
+        def measure_clearance(mesh_obj, body_bvh):
+            mmw = mesh_obj.matrix_world
+            m_verts = [mmw @ v.co for v in mesh_obj.data.vertices]
+            m_polys = [list(p.vertices) for p in mesh_obj.data.polygons]
+            mesh_bvh = BVHTree.FromPolygons(m_verts, m_polys)
+            overlaps = len(body_bvh.overlap(mesh_bvh))
+            dirs = (
+                Vector((1.0, 0.0, 0.0)),
+                Vector((-1.0, 0.0, 0.0)),
+                Vector((0.0, 1.0, 0.0)),
+                Vector((0.0, -1.0, 0.0)),
+                Vector((0.0, 0.0, 1.0)),
+                Vector((0.0, 0.0, -1.0)),
+            )
+            inside = 0
+            for pt in m_verts:
+                votes = 0
+                for d in dirs:
+                    hits = 0
+                    origin = pt + d * 1e-5
+                    for _ in range(32):
+                        loc, _norm, _idx, _dist = body_bvh.ray_cast(origin, d)
+                        if loc is None:
+                            break
+                        hits += 1
+                        origin = loc + d * 1e-5
+                    if hits % 2 == 1:
+                        votes += 1
+                if votes >= 4:
+                    inside += 1
+            return inside, overlaps
+
+        attachment_specs = [
+            {"name": "Harness", "type": "harness", "rgba": [0.22, 0.12, 0.06], "pouch_side": "R"},
+            {
+                "name": "HarnessL",
+                "type": "harness",
+                "rgba": [0.22, 0.12, 0.06],
+                "strap_side": "L",
+                "pouch_side": "L",
+            },
+            {
+                "name": "BeltOnly",
+                "type": "harness",
+                "rgba": [0.22, 0.12, 0.06],
+                "cross_strap": False,
+                "waist_belt": True,
+            },
+            {
+                "name": "StrapOnlyR",
+                "type": "harness",
+                "rgba": [0.22, 0.12, 0.06],
+                "cross_strap": True,
+                "strap_side": "R",
+                "waist_belt": False,
+            },
+            {
+                "name": "StrapOnlyL",
+                "type": "harness",
+                "rgba": [0.22, 0.12, 0.06],
+                "cross_strap": True,
+                "strap_side": "L",
+                "waist_belt": False,
+            },
+            {
+                "name": "PouchOnlyR",
+                "type": "harness",
+                "rgba": [0.22, 0.12, 0.06],
+                "cross_strap": False,
+                "waist_belt": False,
+                "pouch_side": "R",
+            },
+            {
+                "name": "PouchOnlyL",
+                "type": "harness",
+                "rgba": [0.22, 0.12, 0.06],
+                "cross_strap": False,
+                "waist_belt": False,
+                "pouch_side": "L",
+            },
+            {
+                "name": "Coins",
+                "type": "bodice_ornaments",
+                "rows": [{"z_offset": 0.02, "accent_every": 3}],
+                "rgba": [0.92, 0.70, 0.18],
+            },
+        ]
+
+        with TemporaryDirectory() as tmp:
+            for gender in (0.0, 1.0):
+                out_dir = Path(tmp) / f"g_{gender}"
+                spec = hero_rigs.validate_hero_spec(
+                    _minimal_spec(
+                        ClearanceHero=_minimal_hero(
+                            height_meters=1.72,
+                            macro={"gender": gender},
+                            hair={
+                                "asset": "bob01",
+                                "rgba": [0.16, 0.11, 0.08, 1.0],
+                                "tuck_ears": False,
+                            },
+                            attachments=attachment_specs,
+                        )
+                    )
+                )["heroes"]["ClearanceHero"]
+                try:
+                    hero_rigs.build_hero_blend("ClearanceHero", spec, out_dir)
+                    body = bpy.data.objects["MPFB_ClearanceHero_body"]
+                    body_bvh = build_world_body_bvh(body)
+                    for att in attachment_specs:
+                        att_name = att["name"]
+                        att_obj = bpy.data.objects[f"ClearanceHero_{att_name}"]
+                        inside, overlaps = measure_clearance(att_obj, body_bvh)
+                        self.assertEqual(
+                            inside,
+                            0,
+                            f"{att_name} had {inside} vertices inside bare body for gender={gender}",
+                        )
+                        self.assertEqual(
+                            overlaps,
+                            0,
+                            f"{att_name} had {overlaps} BVH triangle overlaps with bare body for gender={gender}",
+                        )
+                    hair = bpy.data.objects["MPFB_ClearanceHero_body.bob01"]
+                    rig = bpy.data.objects["MPFB_ClearanceHero"]
+                    verts = hair.data.vertices
+                    edges_before = [
+                        (verts[e.vertices[0]].co - verts[e.vertices[1]].co).length
+                        for e in hair.data.edges
+                    ]
+                    moved = hero_rigs._tuck_hair_behind_ears(hair, rig)
+                    self.assertGreater(moved, 0)
+                    edges_after = [
+                        (verts[e.vertices[0]].co - verts[e.vertices[1]].co).length
+                        for e in hair.data.edges
+                    ]
+                    max_delta = max(a - b for a, b in zip(edges_after, edges_before))
+                    max_ratio = max(
+                        (a / b if b > 1e-8 else 1.0)
+                        for a, b in zip(edges_after, edges_before)
+                    )
+                    self.assertLess(max_delta, 0.015)
+                    self.assertLess(max_ratio, 2.0)
+                finally:
+                    bpy.ops.wm.read_factory_settings(use_empty=True)

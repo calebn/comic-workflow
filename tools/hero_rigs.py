@@ -20,9 +20,23 @@ DEFAULT_MPFB_USER_DIR = Path.home() / ".cache/comic-workflow/mpfb-user"
 _INCHES_TO_METERS = 0.0254
 _ALLOWED_LAYERS = ("base_body", "underlayer", "outerwear", "headgear", "props")
 _ATTACHMENT_TYPES = frozenset(
-    {"blend", "cloak", "collar", "tail", "scarf", "hat", "coat_skirt", "earrings"}
+    {
+        "blend",
+        "cloak",
+        "collar",
+        "tail",
+        "scarf",
+        "hat",
+        "coat_skirt",
+        "earrings",
+        "cuffs",
+        "harness",
+        "bodice_ornaments",
+        "archery_carry",
+    }
 )
 _EARRING_SHAPES = frozenset({"coin", "teardrop"})
+_SIDES = frozenset({"R", "L"})
 _BLENDER_SUFFIX_RE = re.compile(r"\.\d{3,}$")
 _RACE_KEYS = frozenset({"asian", "caucasian", "african"})
 _ALLOWED_MACRO_KEYS = frozenset(
@@ -197,7 +211,9 @@ def _default_attachment_layer(att_type: str) -> str:
         return "base_body"
     if att_type == "hat":
         return "headgear"
-    if att_type in {"blend", "earrings"}:
+    if att_type == "cuffs":
+        return "underlayer"
+    if att_type in {"blend", "earrings", "bodice_ornaments", "archery_carry"}:
         return "props"
     return "outerwear"
 
@@ -260,6 +276,9 @@ def _validate_attachment(raw: Any, label: str) -> dict[str, Any]:
         center_origin = data.get("center_origin", False)
         if not isinstance(center_origin, bool):
             raise ValueError(f"{label}.center_origin must be a boolean")
+        smooth_shading = data.get("smooth_shading", False)
+        if not isinstance(smooth_shading, bool):
+            raise ValueError(f"{label}.smooth_shading must be a boolean")
 
         bone = _require_safe_segment(data.get("bone", "head"), f"{label}.bone")
         offset = _validate_vec3(data.get("offset", [0.0, 0.0, 0.0]), f"{label}.offset")
@@ -336,6 +355,7 @@ def _validate_attachment(raw: Any, label: str) -> dict[str, Any]:
             "rotation_deg": rotation_deg,
             "scale": scale,
             "center_origin": center_origin,
+            "smooth_shading": smooth_shading,
         }
         if clean_collection is not None:
             out["collection"] = clean_collection
@@ -512,7 +532,7 @@ def _validate_attachment(raw: Any, label: str) -> dict[str, Any]:
         }
 
     if att_type == "scarf":
-        return {
+        out = {
             "name": name,
             "type": "scarf",
             "layer": layer,
@@ -526,7 +546,265 @@ def _validate_attachment(raw: Any, label: str) -> dict[str, Any]:
                 minimum=0.012,
                 maximum=0.06,
             ),
+            "tail_length": _require_finite_number(
+                data.get("tail_length", 0.0),
+                f"{label}.tail_length",
+                minimum=0.0,
+                maximum=1.2,
+            ),
             "rgba": _validate_rgba(data.get("rgba"), f"{label}.rgba"),
+        }
+        if data.get("trim_rgba") is not None:
+            out["trim_rgba"] = _validate_color_rgba(
+                data["trim_rgba"], f"{label}.trim_rgba"
+            )
+        return out
+
+    if att_type == "cuffs":
+        bone = _require_safe_segment(data.get("bone", "lowerarm02"), f"{label}.bone")
+        if bone.endswith((".L", ".R")):
+            raise ValueError(
+                f"{label}.bone must be an unsuffixed base bone like 'lowerarm02' "
+                f"(use 'mirror' and 'side' instead): {bone!r}"
+            )
+        mirror = data.get("mirror", True)
+        if not isinstance(mirror, bool):
+            raise ValueError(f"{label}.mirror must be a boolean")
+        side = data.get("side", "R")
+        if not isinstance(side, str) or side not in _SIDES:
+            raise ValueError(f"{label}.side must be 'R' or 'L', got {side!r}")
+        count = _require_non_bool_int(
+            data.get("count", 4), f"{label}.count", minimum=1, maximum=8
+        )
+        start_frac = _require_finite_number(
+            data.get("start_frac", 0.55),
+            f"{label}.start_frac",
+            minimum=0.0,
+            maximum=0.95,
+        )
+        end_frac = _require_finite_number(
+            data.get("end_frac", 0.88),
+            f"{label}.end_frac",
+            minimum=0.05,
+            maximum=1.0,
+        )
+        if end_frac < start_frac:
+            raise ValueError(
+                f"{label}: end_frac ({end_frac}) must be >= start_frac ({start_frac})"
+            )
+        if count > 1 and end_frac <= start_frac:
+            raise ValueError(
+                f"{label}: end_frac ({end_frac}) must be > start_frac ({start_frac}) when count > 1"
+            )
+        return {
+            "name": name,
+            "type": "cuffs",
+            "layer": layer,
+            "bone": bone,
+            "mirror": mirror,
+            "side": side,
+            "count": count,
+            "radius": _require_finite_number(
+                data.get("radius", 0.030), f"{label}.radius", minimum=0.015, maximum=0.08
+            ),
+            "band_width": _require_finite_number(
+                data.get("band_width", 0.007),
+                f"{label}.band_width",
+                minimum=0.003,
+                maximum=0.14,
+            ),
+            "start_frac": start_frac,
+            "end_frac": end_frac,
+            "rgba": _validate_color_rgba(data.get("rgba"), f"{label}.rgba"),
+            "metallic": _require_finite_number(
+                data.get("metallic", 0.0),
+                f"{label}.metallic",
+                minimum=0.0,
+                maximum=1.0,
+            ),
+            "roughness": _validate_roughness(data, label, 0.75),
+        }
+
+    if att_type == "harness":
+        cross_strap = data.get("cross_strap", True)
+        if not isinstance(cross_strap, bool):
+            raise ValueError(f"{label}.cross_strap must be a boolean")
+        strap_side = data.get("strap_side", "R")
+        if not isinstance(strap_side, str) or strap_side not in _SIDES:
+            raise ValueError(
+                f"{label}.strap_side must be 'R' or 'L', got {strap_side!r}"
+            )
+        waist_belt = data.get("waist_belt", True)
+        if not isinstance(waist_belt, bool):
+            raise ValueError(f"{label}.waist_belt must be a boolean")
+        pouch_side = data.get("pouch_side", None)
+        if pouch_side is not None and (
+            not isinstance(pouch_side, str) or pouch_side not in _SIDES
+        ):
+            raise ValueError(
+                f"{label}.pouch_side must be 'R', 'L', or null, got {pouch_side!r}"
+            )
+        if not cross_strap and not waist_belt and pouch_side is None:
+            raise ValueError(
+                f"{label}: harness must enable at least one of cross_strap, waist_belt, or pouch_side"
+            )
+        raw_buckle = data.get("buckle_rgba")
+        buckle_rgba = (
+            [0.72, 0.50, 0.14, 1.0]
+            if raw_buckle is None
+            else _validate_color_rgba(raw_buckle, f"{label}.buckle_rgba")
+        )
+        return {
+            "name": name,
+            "type": "harness",
+            "layer": layer,
+            "bone": _require_safe_segment(data.get("bone", "spine01"), f"{label}.bone"),
+            "cross_strap": cross_strap,
+            "strap_side": strap_side,
+            "waist_belt": waist_belt,
+            "pouch_side": pouch_side,
+            "chest_radius": _require_finite_number(
+                data.get("chest_radius", 0.165),
+                f"{label}.chest_radius",
+                minimum=0.10,
+                maximum=0.30,
+            ),
+            "waist_radius": _require_finite_number(
+                data.get("waist_radius", 0.155),
+                f"{label}.waist_radius",
+                minimum=0.10,
+                maximum=0.30,
+            ),
+            "strap_width": _require_finite_number(
+                data.get("strap_width", 0.036),
+                f"{label}.strap_width",
+                minimum=0.015,
+                maximum=0.08,
+            ),
+            "belt_width": _require_finite_number(
+                data.get("belt_width", 0.048),
+                f"{label}.belt_width",
+                minimum=0.02,
+                maximum=0.10,
+            ),
+            "rgba": _validate_color_rgba(data.get("rgba"), f"{label}.rgba"),
+            "buckle_rgba": buckle_rgba,
+        }
+
+    if att_type == "bodice_ornaments":
+        raw_rows = data.get("rows")
+        if (
+            isinstance(raw_rows, (str, bytes))
+            or not isinstance(raw_rows, Sequence)
+            or not raw_rows
+        ):
+            raise ValueError(f"{label}.rows must be a non-empty list of row definitions")
+        rows: list[dict[str, Any]] = []
+        for idx, r_raw in enumerate(raw_rows):
+            r_label = f"{label}.rows[{idx}]"
+            r_data = _require_dict(r_raw, r_label)
+            rows.append(
+                {
+                    "z_offset": _require_finite_number(
+                        r_data.get("z_offset"),
+                        f"{r_label}.z_offset",
+                        minimum=-0.60,
+                        maximum=0.30,
+                    ),
+                    "sag": _require_finite_number(
+                        r_data.get("sag", 0.02),
+                        f"{r_label}.sag",
+                        minimum=0.0,
+                        maximum=0.15,
+                    ),
+                    "y_front": _require_finite_number(
+                        r_data.get("y_front", -0.22),
+                        f"{r_label}.y_front",
+                        minimum=-0.40,
+                        maximum=-0.05,
+                    ),
+                    "x_span": _require_finite_number(
+                        r_data.get("x_span", 0.09),
+                        f"{r_label}.x_span",
+                        minimum=0.02,
+                        maximum=0.28,
+                    ),
+                    "count": _require_non_bool_int(
+                        r_data.get("count", 9),
+                        f"{r_label}.count",
+                        minimum=2,
+                        maximum=24,
+                    ),
+                    "radius": _require_finite_number(
+                        r_data.get("radius", 0.008),
+                        f"{r_label}.radius",
+                        minimum=0.003,
+                        maximum=0.025,
+                    ),
+                    "accent_every": _require_non_bool_int(
+                        r_data.get("accent_every", 0),
+                        f"{r_label}.accent_every",
+                        minimum=0,
+                        maximum=12,
+                    ),
+                }
+            )
+        raw_accent = data.get("accent_rgba")
+        accent_rgba = (
+            [0.75, 0.04, 0.06, 1.0]
+            if raw_accent is None
+            else _validate_color_rgba(raw_accent, f"{label}.accent_rgba")
+        )
+        return {
+            "name": name,
+            "type": "bodice_ornaments",
+            "layer": layer,
+            "bone": _require_safe_segment(data.get("bone", "spine01"), f"{label}.bone"),
+            "rows": rows,
+            "rgba": _validate_color_rgba(data.get("rgba"), f"{label}.rgba"),
+            "accent_rgba": accent_rgba,
+            "metallic": _require_finite_number(
+                data.get("metallic", 0.22),
+                f"{label}.metallic",
+                minimum=0.0,
+                maximum=1.0,
+            ),
+            "roughness": _validate_roughness(data, label, 0.28),
+        }
+
+    if att_type == "archery_carry":
+        side = data.get("side", "L")
+        if not isinstance(side, str) or side not in _SIDES:
+            raise ValueError(f"{label}.side must be 'R' or 'L', got {side!r}")
+        raw_fletch = data.get("fletching_rgba")
+        fletching_rgba = (
+            [0.78, 0.74, 0.64, 1.0]
+            if raw_fletch is None
+            else _validate_color_rgba(raw_fletch, f"{label}.fletching_rgba")
+        )
+        return {
+            "name": name,
+            "type": "archery_carry",
+            "layer": layer,
+            "bone": _require_safe_segment(data.get("bone", "spine01"), f"{label}.bone"),
+            "side": side,
+            "quiver_rgba": _validate_color_rgba(
+                data.get("quiver_rgba"), f"{label}.quiver_rgba"
+            ),
+            "bow_rgba": _validate_color_rgba(data.get("bow_rgba"), f"{label}.bow_rgba"),
+            "fletching_rgba": fletching_rgba,
+            "quiver_length": _require_finite_number(
+                data.get("quiver_length", 0.50),
+                f"{label}.quiver_length",
+                minimum=0.30,
+                maximum=0.75,
+            ),
+            "bow_length": _require_finite_number(
+                data.get("bow_length", 1.18),
+                f"{label}.bow_length",
+                minimum=0.75,
+                maximum=1.55,
+            ),
         }
 
     if att_type == "coat_skirt":
@@ -656,6 +934,11 @@ def _validate_hero(actor: str, raw: Any) -> dict[str, Any]:
         if data.get("hair") is not None
         else None
     )
+    if hair is not None:
+        tuck_ears = data["hair"].get("tuck_ears", False)
+        if not isinstance(tuck_ears, bool):
+            raise ValueError(f"{label}.hair.tuck_ears must be a boolean")
+        hair["tuck_ears"] = tuck_ears
 
     clothes: list[dict[str, Any]] = []
     if data.get("clothes") is not None:
@@ -1456,6 +1739,145 @@ def _build_tail_mesh(
     return obj
 
 
+def _tuck_hair_behind_ears(hair_obj: Any, rig: Any) -> int:
+    """Nudge side hair vertices around both ears backward and slightly inward."""
+    head_bone = _resolve_rig_bone(rig, "head")
+    head_local = rig.data.bones[head_bone].head_local
+    hx, hy, hz = float(head_local[0]), float(head_local[1]), float(head_local[2])
+
+    data = getattr(hair_obj, "data", None)
+    verts = getattr(data, "vertices", None)
+    if verts is None:
+        return 0
+
+    moved = 0
+    for v in verts:
+        rx = v.co.x - hx
+        ry = v.co.y - hy
+        rz = v.co.z - hz
+        ax = abs(rx)
+        if not (0.025 < ax < 0.165 and -0.095 < ry < 0.115 and -0.095 < rz < 0.135):
+            continue
+        wx = _smoothstep(0.025, 0.068, ax) * (1.0 - _smoothstep(0.115, 0.165, ax))
+        wy = _smoothstep(-0.095, -0.015, ry) * (1.0 - _smoothstep(0.055, 0.115, ry))
+        wz = _smoothstep(-0.095, -0.015, rz) * (1.0 - _smoothstep(0.060, 0.135, rz))
+        w = wx * wy * wz
+        if w <= 0.0:
+            continue
+        sign = 1.0 if rx > 0.0 else -1.0
+        v.co.y += 0.038 * w
+        v.co.x -= sign * 0.016 * w
+        moved += 1
+
+    if hasattr(data, "update"):
+        data.update()
+    return moved
+
+
+def _add_tube_bmesh(
+    bm: Any,
+    points: Sequence[Any],
+    radii: Sequence[float | tuple[float, float]],
+    mat_index: int,
+    *,
+    n_ring: int = 10,
+    cap_start: bool = True,
+    cap_end: bool = True,
+) -> None:
+    """Sweep a closed or capped elliptical tube along points using parallel transport."""
+    from mathutils import Vector
+
+    count = len(points)
+    if count < 2:
+        return
+
+    t0 = (points[1] - points[0]).normalized()
+    ref = Vector((0.0, 0.0, 1.0)) if abs(t0.z) < 0.9 else Vector((1.0, 0.0, 0.0))
+    side = t0.cross(ref).normalized()
+
+    rings: list[list[Any]] = []
+    for idx, pt in enumerate(points):
+        if idx == 0:
+            tangent = (points[1] - points[0]).normalized()
+        elif idx == count - 1:
+            tangent = (points[-1] - points[-2]).normalized()
+        else:
+            tangent = (points[idx + 1] - points[idx - 1]).normalized()
+
+        proj = side - tangent * side.dot(tangent)
+        if proj.length > 1e-5:
+            side = proj.normalized()
+        binorm = tangent.cross(side).normalized()
+
+        r_val = radii[idx]
+        rx, ry = r_val if isinstance(r_val, tuple) else (float(r_val), float(r_val))
+
+        ring: list[Any] = []
+        for k in range(n_ring):
+            ang = (2.0 * math.pi * k) / n_ring
+            offset = side * (math.cos(ang) * rx) + binorm * (math.sin(ang) * ry)
+            ring.append(bm.verts.new(pt + offset))
+        rings.append(ring)
+
+    created: list[Any] = []
+    for idx in range(count - 1):
+        r0 = rings[idx]
+        r1 = rings[idx + 1]
+        for k in range(n_ring):
+            kn = (k + 1) % n_ring
+            created.append(bm.faces.new((r0[k], r0[kn], r1[kn], r1[k])))
+    if cap_start:
+        created.append(bm.faces.new(list(reversed(rings[0]))))
+    if cap_end:
+        created.append(bm.faces.new(rings[-1]))
+    for face in created:
+        face.material_index = mat_index
+
+
+def _add_box_bmesh(
+    bm: Any,
+    center: Any,
+    size: tuple[float, float, float],
+    mat_index: int,
+    *,
+    bevel: float = 0.0,
+) -> None:
+    """Add an axis-aligned solid box (optionally chamfered) centered at center."""
+    import bmesh
+    from mathutils import Matrix
+
+    hx, hy, hz = size[0] * 0.5, size[1] * 0.5, size[2] * 0.5
+    if bevel <= 0.0:
+        ret = bmesh.ops.create_cube(bm, size=1.0)
+        verts = ret["verts"]
+        xform = Matrix.Translation(center) @ Matrix.Diagonal((size[0], size[1], size[2], 1.0))
+        bmesh.ops.transform(bm, matrix=xform, verts=verts)
+        vert_set = set(verts)
+        for face in bm.faces:
+            if all(v in vert_set for v in face.verts):
+                face.material_index = mat_index
+        return
+
+    b = min(bevel, hx * 0.45, hy * 0.45, hz * 0.45)
+    ret = bmesh.ops.create_cube(bm, size=1.0)
+    verts = ret["verts"]
+    xform = Matrix.Translation(center) @ Matrix.Diagonal((size[0], size[1], size[2], 1.0))
+    bmesh.ops.transform(bm, matrix=xform, verts=verts)
+    vert_set = set(verts)
+    box_edges = [e for e in bm.edges if e.verts[0] in vert_set and e.verts[1] in vert_set]
+    bev = bmesh.ops.bevel(
+        bm,
+        geom=box_edges,
+        offset=b,
+        segments=2,
+        affect="EDGES",
+    )
+    all_box_verts = vert_set | set(bev.get("verts", ()))
+    for face in bm.faces:
+        if all(v in all_box_verts for v in face.verts):
+            face.material_index = mat_index
+
+
 def _build_scarf_mesh(
     name: str,
     rig: Any,
@@ -1471,6 +1893,9 @@ def _build_scarf_mesh(
 
     major_r = spec["radius"]
     minor_r = spec["tube_radius"]
+    tail_length = float(spec.get("tail_length", 0.0))
+    trim_rgba = spec.get("trim_rgba")
+    has_trim = trim_rgba is not None
     n_major = 36
     n_minor = 16
 
@@ -1494,13 +1919,106 @@ def _build_scarf_mesh(
         i_next = (i + 1) % n_major
         for j in range(n_minor):
             j_next = (j + 1) % n_minor
-            bm.faces.new(
+            face = bm.faces.new(
                 (rings[i][j], rings[i_next][j], rings[i_next][j_next], rings[i][j_next])
             )
+            if has_trim and j in {0, n_minor - 1}:
+                face.material_index = 1
+
+    if tail_length > 0.0:
+        n_u = 8
+        n_v = 20
+        half_w = max(0.032, minor_r * 1.25)
+        thick = 0.005
+        start_x = center.x + major_r * 0.45
+        start_y = center.y + major_r * 0.85
+        start_z = center.z
+
+        front_grid: list[list[Any]] = []
+        back_grid: list[list[Any]] = []
+        for j in range(n_v + 1):
+            v = j / n_v
+            z_j = start_z - v * tail_length
+            y_j = (
+                start_y
+                + 0.075 * _smoothstep(0.0, 0.25, v)
+                + 0.012 * math.sin(2.5 * math.pi * v)
+            )
+            x_j = start_x + 0.018 * v + 0.008 * math.sin(2.0 * math.pi * v)
+            w_j = half_w * (1.0 + 0.22 * v)
+            f_row: list[Any] = []
+            b_row: list[Any] = []
+            for i in range(n_u + 1):
+                u = -1.0 + 2.0 * (i / n_u)
+                x = x_j + u * w_j
+                y_mid = y_j - 0.004 * (1.0 - u * u)
+                f_row.append(bm.verts.new(Vector((x, y_mid - thick * 0.5, z_j))))
+                b_row.append(bm.verts.new(Vector((x, y_mid + thick * 0.5, z_j))))
+            front_grid.append(f_row)
+            back_grid.append(b_row)
+
+        for j in range(n_v):
+            for i in range(n_u):
+                is_border = i == 0 or i == n_u - 1 or j == n_v - 1
+                f_front = bm.faces.new(
+                    (
+                        front_grid[j][i],
+                        front_grid[j + 1][i],
+                        front_grid[j + 1][i + 1],
+                        front_grid[j][i + 1],
+                    )
+                )
+                f_back = bm.faces.new(
+                    (
+                        back_grid[j][i],
+                        back_grid[j][i + 1],
+                        back_grid[j + 1][i + 1],
+                        back_grid[j + 1][i],
+                    )
+                )
+                if has_trim and is_border:
+                    f_front.material_index = 1
+                    f_back.material_index = 1
+
+            f_left = bm.faces.new(
+                (back_grid[j][0], front_grid[j][0], front_grid[j + 1][0], back_grid[j + 1][0])
+            )
+            f_right = bm.faces.new(
+                (
+                    front_grid[j][n_u],
+                    back_grid[j][n_u],
+                    back_grid[j + 1][n_u],
+                    front_grid[j + 1][n_u],
+                )
+            )
+            if has_trim:
+                f_left.material_index = 1
+                f_right.material_index = 1
+
+        for i in range(n_u):
+            bm.faces.new(
+                (front_grid[0][i], front_grid[0][i + 1], back_grid[0][i + 1], back_grid[0][i])
+            )
+            f_bot = bm.faces.new(
+                (
+                    back_grid[n_v][i],
+                    back_grid[n_v][i + 1],
+                    front_grid[n_v][i + 1],
+                    front_grid[n_v][i],
+                )
+            )
+            if has_trim:
+                f_bot.material_index = 1
 
     bmesh.ops.recalc_face_normals(bm, faces=bm.faces)
     obj = _create_bmesh_object(name, bm, collection)
-    _set_matte_material(obj, f"{name}_mat", spec["rgba"], roughness=0.85)
+    obj.data.materials.append(
+        _make_matte_material(f"{name}_mat", spec["rgba"], roughness=0.85)
+    )
+    if has_trim:
+        obj.data.materials.append(
+            _make_matte_material(f"{name}_trim_mat", trim_rgba, roughness=0.82)
+        )
     _parent_to_bone(obj, rig, resolved_bone)
     return obj
 
@@ -1900,6 +2418,486 @@ def _build_earrings_mesh(
     return obj
 
 
+def _build_cuffs_mesh(
+    name: str,
+    rig: Any,
+    spec: Mapping[str, Any],
+    collection: Any,
+) -> list[Any]:
+    """Build hollow forearm wrist cuffs/bangles/bracers along lowerarm02.<side>."""
+    import bmesh
+    from mathutils import Vector
+
+    sides = ("R", "L") if spec.get("mirror", True) else (spec.get("side", "R"),)
+    base_bone = str(spec.get("bone", "lowerarm02"))
+
+    count = int(spec["count"])
+    radius = float(spec["radius"])
+    band_width = float(spec["band_width"])
+    start_frac = float(spec["start_frac"])
+    end_frac = float(spec["end_frac"])
+
+    if count == 1:
+        fracs = [0.5 * (start_frac + end_frac)]
+    else:
+        fracs = [start_frac + (end_frac - start_frac) * (i / (count - 1)) for i in range(count)]
+
+    wall = max(0.002, min(0.0045, radius * 0.12))
+    r_out = radius + wall
+    r_in = max(0.005, radius - wall * 0.35)
+    hw = band_width * 0.5
+    n_seg = 24
+
+    mat = _make_pbr_material(
+        f"{name}_mat",
+        spec["rgba"],
+        metallic=float(spec.get("metallic", 0.0)),
+        roughness=float(spec.get("roughness", 0.75)),
+    )
+
+    created: list[Any] = []
+    for side in sides:
+        resolved_bone = _resolve_rig_bone(rig, f"{base_bone}.{side}")
+        b_head = _bone_world_head(rig, resolved_bone)
+        b_tail = _bone_world_tail(rig, resolved_bone)
+        axis = b_tail - b_head
+        if axis.length < 1e-6:
+            raise ValueError(f"Bone {resolved_bone!r} on {rig.name!r} has zero length")
+        axis_dir = axis.normalized()
+        ref = Vector((0.0, 0.0, 1.0)) if abs(axis_dir.z) < 0.9 else Vector((1.0, 0.0, 0.0))
+        u_dir = axis_dir.cross(ref).normalized()
+        v_dir = axis_dir.cross(u_dir).normalized()
+
+        bm = bmesh.new()
+        for frac in fracs:
+            center = b_head + axis * frac
+            p0 = center - axis_dir * hw
+            p1 = center + axis_dir * hw
+            out0: list[Any] = []
+            out1: list[Any] = []
+            in0: list[Any] = []
+            in1: list[Any] = []
+            for k in range(n_seg):
+                ang = (2.0 * math.pi * k) / n_seg
+                radial = u_dir * math.cos(ang) + v_dir * math.sin(ang)
+                out0.append(bm.verts.new(p0 + radial * r_out))
+                out1.append(bm.verts.new(p1 + radial * r_out))
+                in0.append(bm.verts.new(p0 + radial * r_in))
+                in1.append(bm.verts.new(p1 + radial * r_in))
+
+            for k in range(n_seg):
+                kn = (k + 1) % n_seg
+                bm.faces.new((out0[k], out0[kn], out1[kn], out1[k]))
+                bm.faces.new((out1[k], out1[kn], in1[kn], in1[k]))
+                bm.faces.new((in1[k], in1[kn], in0[kn], in0[k]))
+                bm.faces.new((in0[k], in0[kn], out0[kn], out0[k]))
+
+        bmesh.ops.recalc_face_normals(bm, faces=bm.faces)
+        obj = _create_bmesh_object(f"{name}_{side}", bm, collection)
+        obj.data.materials.append(mat)
+        _parent_to_bone(obj, rig, resolved_bone)
+        created.append(obj)
+
+    return created
+
+
+def _build_harness_mesh(
+    name: str,
+    rig: Any,
+    bone_name: str,
+    spec: Mapping[str, Any],
+    collection: Any,
+) -> Any:
+    """Build leather waist belt, diagonal cross-strap, and optional hip pouch."""
+    import bmesh
+    from mathutils import Vector
+
+    resolved_bone = _resolve_rig_bone(rig, bone_name)
+    chest_bone = "spine01" if "spine01" in rig.data.bones else resolved_bone
+    chest_pos = _bone_world_head(rig, chest_bone)
+    chest_top = _bone_world_tail(rig, chest_bone, fallback=chest_pos + Vector((0.0, 0.0, 0.17)))
+    waist_pos = _bone_world_head(rig, "spine05", fallback=chest_pos - Vector((0.0, 0.0, 0.36)))
+    waist_top = _bone_world_tail(rig, "spine05", fallback=waist_pos + Vector((0.0, 0.0, 0.08)))
+
+    waist_z = waist_top.z + 0.025
+    torso_cy = waist_pos.y - 0.018
+    chest_r = float(spec["chest_radius"])
+    waist_r = float(spec["waist_radius"])
+    strap_width = float(spec["strap_width"])
+    belt_width = float(spec["belt_width"])
+    cross_strap = bool(spec.get("cross_strap", True))
+    strap_side = str(spec.get("strap_side", "R"))
+    waist_belt = bool(spec.get("waist_belt", True))
+    pouch_side = spec.get("pouch_side")
+
+    rx = waist_r * 1.12
+    ry = waist_r * 0.96
+    belt_thick = 0.009
+    rx_outer = rx + belt_thick
+
+    bm = bmesh.new()
+
+    if waist_belt:
+        half_h = belt_width * 0.5
+        n_seg = 36
+
+        out_bot: list[Any] = []
+        out_top: list[Any] = []
+        in_bot: list[Any] = []
+        in_top: list[Any] = []
+        for k in range(n_seg):
+            ang = (2.0 * math.pi * k) / n_seg
+            ca, sa = math.cos(ang), math.sin(ang)
+            x_in = waist_pos.x + rx * ca
+            y_in = torso_cy + ry * sa
+            x_out = waist_pos.x + rx_outer * ca
+            y_out = torso_cy + (ry + belt_thick) * sa
+            in_bot.append(bm.verts.new(Vector((x_in, y_in, waist_z - half_h))))
+            in_top.append(bm.verts.new(Vector((x_in, y_in, waist_z + half_h))))
+            out_bot.append(bm.verts.new(Vector((x_out, y_out, waist_z - half_h))))
+            out_top.append(bm.verts.new(Vector((x_out, y_out, waist_z + half_h))))
+
+        for k in range(n_seg):
+            kn = (k + 1) % n_seg
+            for f in (
+                bm.faces.new((out_bot[k], out_bot[kn], out_top[kn], out_top[k])),
+                bm.faces.new((out_top[k], out_top[kn], in_top[kn], in_top[k])),
+                bm.faces.new((in_top[k], in_top[kn], in_bot[kn], in_bot[k])),
+                bm.faces.new((in_bot[k], in_bot[kn], out_bot[kn], out_bot[k])),
+            ):
+                f.material_index = 0
+
+        buckle_center = Vector((waist_pos.x, torso_cy - (ry + belt_thick + 0.003), waist_z))
+        _add_box_bmesh(
+            bm,
+            buckle_center,
+            (0.044, 0.014, belt_width * 1.15),
+            mat_index=1,
+            bevel=0.002,
+        )
+
+    if cross_strap:
+        s_sign = -1.0 if strap_side == "R" else 1.0
+        clav_bone = f"clavicle.{strap_side}"
+        if clav_bone in rig.data.bones:
+            clav_tail = _bone_world_tail(rig, clav_bone)
+            x_sh = clav_tail.x
+            z_sh = clav_tail.z + 0.075
+        else:
+            x_sh = chest_pos.x + s_sign * chest_r * 0.60
+            z_sh = chest_top.z
+
+        x_hip = waist_pos.x - s_sign * (rx_outer + 0.006)
+        z_hip = waist_z
+        ry_front = chest_r * 1.06
+        ry_back = chest_r * 1.10
+        n_loop = 48
+
+        loop_pts: list[Any] = []
+        for k in range(n_loop):
+            theta = (2.0 * math.pi * k) / n_loop
+            u = 0.5 * (1.0 - math.cos(theta))
+            sin_t = math.sin(theta)
+            ry = 0.5 * (ry_front + ry_back) + 0.5 * (ry_front - ry_back) * sin_t
+            x = x_sh + (x_hip - x_sh) * u
+            y = torso_cy - ry * sin_t
+            z = z_sh + (z_hip - z_sh) * u
+            loop_pts.append(Vector((x, y, z)))
+
+        torso_mid_z = 0.5 * (z_sh + z_hip) - 0.05
+        hw = strap_width * 0.5
+        thick = 0.008
+        strap_rings: list[tuple[Any, Any, Any, Any]] = []
+        for k in range(n_loop):
+            pt = loop_pts[k]
+            t_vec = (loop_pts[(k + 1) % n_loop] - loop_pts[(k - 1) % n_loop]).normalized()
+            radial = Vector((pt.x - chest_pos.x, pt.y - torso_cy, pt.z - torso_mid_z))
+            out_dir = radial - t_vec * radial.dot(t_vec)
+            if out_dir.length < 1e-5:
+                out_dir = Vector((0.0, -1.0, 0.0))
+            else:
+                out_dir.normalize()
+            width_dir = t_vec.cross(out_dir).normalized()
+            v_il = bm.verts.new(pt - width_dir * hw)
+            v_ir = bm.verts.new(pt + width_dir * hw)
+            v_or = bm.verts.new(pt + width_dir * hw + out_dir * thick)
+            v_ol = bm.verts.new(pt - width_dir * hw + out_dir * thick)
+            strap_rings.append((v_il, v_ir, v_or, v_ol))
+
+        for k in range(n_loop):
+            kn = (k + 1) % n_loop
+            a = strap_rings[k]
+            b = strap_rings[kn]
+            for idx in range(4):
+                inext = (idx + 1) % 4
+                f = bm.faces.new((a[idx], a[inext], b[inext], b[idx]))
+                f.material_index = 0
+
+    if pouch_side in _SIDES:
+        p_sign = -1.0 if pouch_side == "R" else 1.0
+        p_cx = waist_pos.x + p_sign * (rx_outer + 0.015 + 0.0225)
+        p_cy = torso_cy + 0.010
+        p_cz = waist_z - 0.030
+        _add_box_bmesh(
+            bm,
+            Vector((p_cx, p_cy, p_cz)),
+            (0.045, 0.095, 0.110),
+            mat_index=0,
+            bevel=0.005,
+        )
+        flap_cx = p_cx + p_sign * 0.003
+        flap_cz = p_cz + 0.036
+        _add_box_bmesh(
+            bm,
+            Vector((flap_cx, p_cy, flap_cz)),
+            (0.048, 0.099, 0.044),
+            mat_index=0,
+            bevel=0.004,
+        )
+        clasp_cx = p_cx + p_sign * 0.027
+        _add_box_bmesh(
+            bm,
+            Vector((clasp_cx, p_cy, flap_cz - 0.018)),
+            (0.008, 0.018, 0.014),
+            mat_index=1,
+            bevel=0.001,
+        )
+
+    bmesh.ops.recalc_face_normals(bm, faces=bm.faces)
+    obj = _create_bmesh_object(name, bm, collection)
+    obj.data.materials.append(
+        _make_pbr_material(f"{name}_mat", spec["rgba"], metallic=0.0, roughness=0.72)
+    )
+    if waist_belt or pouch_side is not None:
+        obj.data.materials.append(
+            _make_pbr_material(
+                f"{name}_buckle_mat",
+                spec["buckle_rgba"],
+                metallic=0.25,
+                roughness=0.30,
+            )
+        )
+
+    parent_bone = (
+        "spine05"
+        if (bone_name == "spine01" and not cross_strap and "spine05" in rig.data.bones)
+        else resolved_bone
+    )
+    _parent_to_bone(obj, rig, parent_bone)
+    return obj
+
+
+def _build_bodice_ornaments_mesh(
+    name: str,
+    rig: Any,
+    bone_name: str,
+    spec: Mapping[str, Any],
+    collection: Any,
+) -> Any:
+    """Build curved rows of ornamental coins/discs across the front chest or waist."""
+    import bmesh
+    from mathutils import Vector
+
+    resolved_bone = _resolve_rig_bone(rig, bone_name)
+    anchor = _bone_world_head(rig, resolved_bone)
+
+    bm = bmesh.new()
+    used_accent = False
+    n_seg = 16
+
+    for row in spec["rows"]:
+        z_off = float(row["z_offset"])
+        sag = float(row["sag"])
+        y_front = float(row["y_front"])
+        x_span = float(row["x_span"])
+        count = int(row["count"])
+        radius = float(row["radius"])
+        accent_every = int(row["accent_every"])
+
+        half_t = max(0.001, radius * 0.18)
+        for idx in range(count):
+            u = -1.0 + 2.0 * (idx / (count - 1))
+            cx = anchor.x + u * x_span
+            cy = anchor.y + y_front + 0.015 * (u * u)
+            cz = anchor.z + z_off - sag * (1.0 - u * u)
+
+            yaw = u * 0.45
+            normal = Vector((math.sin(yaw), -math.cos(yaw), 0.0)).normalized()
+            tan_x = Vector((math.cos(yaw), math.sin(yaw), 0.0)).normalized()
+            tan_z = Vector((0.0, 0.0, 1.0))
+
+            is_accent = accent_every > 0 and idx % accent_every == (accent_every // 2)
+            if is_accent:
+                used_accent = True
+            mat_idx = 1 if is_accent else 0
+            center = Vector((cx, cy, cz))
+            back_c = bm.verts.new(center - normal * half_t)
+            front_c = bm.verts.new(center + normal * half_t)
+            ring_b: list[Any] = []
+            ring_f: list[Any] = []
+            for k in range(n_seg):
+                ang = (2.0 * math.pi * k) / n_seg
+                radial = tan_x * (math.cos(ang) * radius) + tan_z * (math.sin(ang) * radius)
+                ring_b.append(bm.verts.new(center - normal * half_t + radial))
+                ring_f.append(bm.verts.new(center + normal * half_t + radial))
+
+            created: list[Any] = []
+            for k in range(n_seg):
+                kn = (k + 1) % n_seg
+                created.append(bm.faces.new((back_c, ring_b[kn], ring_b[k])))
+                created.append(bm.faces.new((ring_b[k], ring_b[kn], ring_f[kn], ring_f[k])))
+                created.append(bm.faces.new((front_c, ring_f[k], ring_f[kn])))
+            for f in created:
+                f.material_index = mat_idx
+
+    bmesh.ops.recalc_face_normals(bm, faces=bm.faces)
+    obj = _create_bmesh_object(name, bm, collection)
+    obj.data.materials.append(
+        _make_pbr_material(
+            f"{name}_mat",
+            spec["rgba"],
+            metallic=float(spec.get("metallic", 0.22)),
+            roughness=float(spec.get("roughness", 0.28)),
+        )
+    )
+    if used_accent:
+        obj.data.materials.append(
+            _make_pbr_material(
+                f"{name}_accent_mat",
+                spec["accent_rgba"],
+                metallic=0.05,
+                roughness=0.22,
+            )
+        )
+    _parent_to_bone(obj, rig, resolved_bone)
+    return obj
+
+
+def _build_archery_carry_mesh(
+    name: str,
+    rig: Any,
+    bone_name: str,
+    spec: Mapping[str, Any],
+    collection: Any,
+) -> Any:
+    """Build back quiver with protruding arrows and outer recurve bow on one side."""
+    import bmesh
+    from mathutils import Vector
+
+    resolved_bone = _resolve_rig_bone(rig, bone_name)
+    spine_head = _bone_world_head(rig, resolved_bone)
+    spine_tail = _bone_world_tail(rig, resolved_bone, fallback=spine_head + Vector((0.0, 0.0, 0.17)))
+
+    side = str(spec.get("side", "L"))
+    s_sign = 1.0 if side == "L" else -1.0
+    quiver_len = float(spec["quiver_length"])
+    bow_len = float(spec["bow_length"])
+
+    bm = bmesh.new()
+
+    # 1. Diagonal leather quiver behind upper back (+Y), top opening above shoulder.
+    q_top = Vector((spine_head.x + s_sign * 0.145, spine_head.y + 0.135, spine_tail.z + 0.040))
+    q_bot = Vector(
+        (
+            spine_head.x - s_sign * 0.085,
+            spine_head.y + 0.175,
+            q_top.z - quiver_len * 0.90,
+        )
+    )
+    q_axis = (q_top - q_bot).normalized()
+    q_pts = [q_bot.lerp(q_top, i / 10) for i in range(11)]
+    q_radii = [0.024 + 0.014 * (i / 10) for i in range(11)]
+    _add_tube_bmesh(bm, q_pts, q_radii, mat_index=0, n_ring=14)
+
+    # Rim collar around quiver top opening
+    rim_pts = [q_top - q_axis * 0.018, q_top + q_axis * 0.004]
+    _add_tube_bmesh(bm, rim_pts, [0.043, 0.043], mat_index=0, n_ring=14)
+
+    # 2. Five arrow shafts with pale fletchings protruding ~12 cm out the quiver top.
+    ref = Vector((0.0, 0.0, 1.0)) if abs(q_axis.z) < 0.9 else Vector((1.0, 0.0, 0.0))
+    q_u = q_axis.cross(ref).normalized()
+    q_v = q_axis.cross(q_u).normalized()
+    arrow_offsets = [
+        (0.0, 0.0),
+        (0.016, 0.010),
+        (-0.016, 0.010),
+        (0.014, -0.014),
+        (-0.014, -0.014),
+    ]
+    for idx, (ou, ov) in enumerate(arrow_offsets):
+        lateral = q_u * ou + q_v * ov
+        a_base = q_top - q_axis * 0.10 + lateral
+        protrude = 0.115 + 0.012 * ((idx % 3) - 1)
+        a_tip = q_top + q_axis * protrude + lateral * 1.15
+        a_dir = (a_tip - a_base).normalized()
+        _add_tube_bmesh(bm, [a_base, a_tip], [0.0032, 0.0032], mat_index=1, n_ring=6)
+
+        fletch_start = a_tip - a_dir * 0.060
+        fletch_end = a_tip - a_dir * 0.008
+        _add_tube_bmesh(
+            bm,
+            [fletch_start, 0.5 * (fletch_start + fletch_end), fletch_end],
+            [(0.0035, 0.011), (0.004, 0.013), (0.0035, 0.006)],
+            mat_index=2,
+            n_ring=6,
+        )
+
+    # 3. Curved wooden recurve bow slung vertically OUTSIDE the quiver.
+    x_grip = spine_head.x + s_sign * 0.215
+    y_grip = spine_head.y + 0.165
+    z_grip = spine_head.z - 0.08
+    n_bow = 28
+    bow_pts: list[Any] = []
+    bow_radii: list[tuple[float, float]] = []
+    for k in range(n_bow + 1):
+        u = -1.0 + 2.0 * (k / n_bow)
+        z_b = z_grip + u * (bow_len * 0.48)
+        y_b = y_grip + 0.095 * (u * u) - 0.130 * (abs(u) ** 6)
+        x_b = x_grip + s_sign * (0.045 * (u * u) - 0.012 * u)
+        bow_pts.append(Vector((x_b, y_b, z_b)))
+        taper = 1.0 - 0.48 * (abs(u) ** 1.4)
+        bow_radii.append((0.014 * taper, 0.018 * taper))
+    _add_tube_bmesh(bm, bow_pts, bow_radii, mat_index=1, n_ring=8)
+
+    # Bowstring connecting upper and lower recurve tips
+    _add_tube_bmesh(
+        bm,
+        [bow_pts[1], bow_pts[-2]],
+        [0.0022, 0.0022],
+        mat_index=2,
+        n_ring=6,
+    )
+
+    bmesh.ops.recalc_face_normals(bm, faces=bm.faces)
+    obj = _create_bmesh_object(name, bm, collection)
+    obj.data.materials.append(
+        _make_pbr_material(
+            f"{name}_quiver_mat",
+            spec["quiver_rgba"],
+            metallic=0.0,
+            roughness=0.78,
+        )
+    )
+    obj.data.materials.append(
+        _make_pbr_material(
+            f"{name}_bow_mat",
+            spec["bow_rgba"],
+            metallic=0.0,
+            roughness=0.58,
+        )
+    )
+    obj.data.materials.append(
+        _make_pbr_material(
+            f"{name}_fletching_mat",
+            spec["fletching_rgba"],
+            metallic=0.0,
+            roughness=0.88,
+        )
+    )
+    _parent_to_bone(obj, rig, resolved_bone)
+    return obj
+
+
 def _strip_drivers(datablock: Any) -> None:
     anim = getattr(datablock, "animation_data", None)
     if anim is None:
@@ -2166,6 +3164,14 @@ def _append_blend_attachment(
     for root_obj in roots:
         root_obj.matrix_world = transform @ root_obj.matrix_world
         _parent_to_bone(root_obj, rig, resolved_bone)
+
+    if spec.get("smooth_shading"):
+        for obj in appended:
+            if obj.type == "MESH" and getattr(obj, "data", None) is not None:
+                for poly in getattr(obj.data, "polygons", []) or []:
+                    poly.use_smooth = True
+                if hasattr(obj.data, "update"):
+                    obj.data.update()
 
     if spec.get("rgba") is not None:
         for obj in appended:
@@ -2614,7 +3620,9 @@ def build_hero_blend(
     if hero_spec.get("eyelashes") is not None:
         _attach_part("eyelashes", "Eyelashes", hero_spec["eyelashes"], suffix="eyelashes", target_col=base_col)
     if hero_spec.get("hair") is not None:
-        _attach_part("hair", "Hair", hero_spec["hair"], suffix="hair", target_col=base_col)
+        hair_obj = _attach_part("hair", "Hair", hero_spec["hair"], suffix="hair", target_col=base_col)
+        if hero_spec["hair"].get("tuck_ears"):
+            _tuck_hair_behind_ears(hair_obj, rig)
 
     for idx, c_spec in enumerate(hero_spec["clothes"]):
         _attach_part(
@@ -2653,6 +3661,14 @@ def build_hero_blend(
             _build_coat_skirt_mesh(att_name, rig, att["bone"], att, target_col)
         elif att_type == "earrings":
             _build_earrings_mesh(att_name, rig, att["bone"], att, target_col)
+        elif att_type == "cuffs":
+            _build_cuffs_mesh(att_name, rig, att, target_col)
+        elif att_type == "harness":
+            _build_harness_mesh(att_name, rig, att["bone"], att, target_col)
+        elif att_type == "bodice_ornaments":
+            _build_bodice_ornaments_mesh(att_name, rig, att["bone"], att, target_col)
+        elif att_type == "archery_carry":
+            _build_archery_carry_mesh(att_name, rig, att["bone"], att, target_col)
         elif att_type == "blend":
             _append_blend_attachment(att, rig, att["bone"], target_col, assets_root)
         else:
