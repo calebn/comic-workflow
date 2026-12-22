@@ -137,6 +137,46 @@ check_sources(Path("Issues/Pilot"), ["P1"], panels([[300]], 500, 300))
                 Image.new("RGB", (width, height)).save(crop)
                 self.run_tools(check, None if (width, height) == (500, 300) else "smaller")
 
+    def test_default_review_requires_separate_face_likeness(self):
+        self.run_tools("""
+import json
+from pathlib import Path
+from comic import art
+from scene_review import ART
+image, source = Path("study.png"), Path("portrait.png")
+image.write_bytes(b"study")
+source.write_bytes(b"reference")
+art(image, [source])
+path = Path("study.png.review.json")
+notes = json.loads(path.read_text())
+notes.update(status="pass", hands="none", continuity="profile", **dict.fromkeys(ART, "profile"))
+notes.update(art_cast=["Conductor"], reviewer="Independent reader", cast_evidence="Only one figure")
+path.write_text(json.dumps(notes))
+""")
+        self.run_tools("from comic import art; from pathlib import Path; art(Path('study.png'))", "face_likeness")
+        self.run_tools("""
+import json
+from pathlib import Path
+from comic import art
+path = Path("study.png.review.json")
+notes = json.loads(path.read_text())
+notes["face_likeness"]["Conductor"] = dict(status="revise", reference="portrait.png",
+    evidence="Ink has a pointed jaw while the portrait has a square jaw.",
+    repair="Restore square jaw.", preserve="Keep hat.", retest="Compare profile.")
+path.write_text(json.dumps(notes))
+""")
+        self.run_tools("from comic import art; from pathlib import Path; art(Path('study.png'))", "Restore square jaw")
+        self.run_tools("""
+import json
+from pathlib import Path
+from comic import art
+path = Path("study.png.review.json")
+notes = json.loads(path.read_text())
+notes["face_likeness"]["Conductor"].update(status="pass", evidence="The square jaw matches the profile.")
+path.write_text(json.dumps(notes))
+assert "Reviewed" in art(Path("study.png"))
+""")
+
     def test_standalone_review_requires_series_evidence(self):
         self.configure(rules=True)
         rules = self.campaign / "rules"
@@ -162,6 +202,7 @@ path = Path("study.png.review.json")
 notes = json.loads(path.read_text())
 assert notes["costume"] == ""
 notes.update(status="pass", hands="none", continuity="front", **dict.fromkeys(ART, "profile"))
+notes.update(art_cast=[], reviewer="Independent reader", cast_evidence="Only costume on a hanger.")
 path.write_text(json.dumps(notes))
 """)
         self.run_tools("from comic import art; from pathlib import Path; art(Path('study.png'))", "costume")

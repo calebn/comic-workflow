@@ -24,17 +24,11 @@ def render(records, root, output):
     """Render registry records as a standalone character reference page."""
     sections = []
     for name, record in records.items():
-        references = record["references"]
-        if not references:
-            raise ValueError(f"Identity record for {name} has no references")
-        portrait = next(
-            (
-                ref
-                for ref in references
-                if ref.startswith(STYLE.get("portrait_prefix", ""))
-            ),
-            references[0],
-        )
+        try:
+            references = identity.portrait_first(record)
+        except ValueError as exc:
+            raise ValueError(f"Identity record for {name} has no references") from exc
+        portrait = references[0]
         hero_url = _url(root, output, portrait)
         gallery = []
         for reference in references:

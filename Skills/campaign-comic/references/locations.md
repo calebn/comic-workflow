@@ -22,8 +22,24 @@ Build the stationary surround as well as the moving leaf. Include the approach, 
 
 For a repeated viewpoint, put `"camera_match": "<earlier panel ID>"` on the returning beat and add the same earlier shot to `callbacks` with a question naming the landmarks. The board checks the lens, frame, position, target and set across intervening cuts. This permits the actors to walk and the leaf to move. Use `locked` only when marks also stay fixed. Ink the setting once, reuse it for the remaining poses and compare the unlettered pictures at equal size. Reject extra bars, changed latch sides, shifted posts, new stairs and early light even when the model passes.
 
+## Trace stairs and landings
+
+Before blocking, trace each visible flight to its landing and onward route in the set. Check the walking path, elevation changes and clearance from a plan and a side view. At a stairwell, identify the open edge and the path into each adjoining room. Trace each guardrail and handrail through its turns and changes in height. Show a supported end where a rail terminates. Do not put a railing across the walking path.
+
+At an intermediate landing, follow the floor independently of the handrail. Trace both edges of the last lower tread across the level floor to the first upper tread and into the hallway. Sample the walking surface across its width in the model. Show the foot of the upper flight and the clear turning space. Follow guards along exposed edges. Keep the whole entrance to each flight clear between the inner post and the outer wall. If any tread appears to end over the void, change the camera or drawing even when the rail endpoints match.
+
+Compare the board, ink and lettered phone proof with the set and adjacent shots. A reader should be able to follow the visible route without a floor plan. If a crop hides a connection, establish it in a neighboring view. If the drawing breaks a route or leaves a rail unsupported, repair the affected shot and recheck both neighbors.
+
 ## Clear the location
 
 On the board and again on finished art, record `environment` evidence. Describe the landmarks, entrances, visibility and current state that actually agree or conflict. Check a silent walk from shot to shot. Can we tell where a character came from, which way a door swung, and what still lies beyond it? Recheck the last and next view of the same place, including returns after cutaways. A close insert can cite the enclosing shot and what the crop hides.
 
 If the board breaks geography, send it back to blocking. If only the ink invents an opening, regenerate against the approved render. If balloons hide the landmark, reletter. Each finding names the exact mismatch, the smallest repair and what must match on retest. The judge rechecks affected neighbors after any camera or position change.
+
+## Moving surfaces and construction marks
+
+Before blocking, separate fixed landmarks from moving forms and construction aids. Use continuous curves with changing thickness for flexible organic forms. Hide rig joints, guide beads and seams in illustration references. Verify the depth order in a side view whenever glass or another barrier separates the action.
+
+For a material or motion at risk of misreading, add a `surface_cues` map to the location card. Under each selected environment field give every allowed state one visible instruction including any hold or hidden state. Copy only the active instructions into the shot’s `surface_cues` map. Staging checks the match and the panel brief prints it. Choose distinct states for visible motion. Preserve a deliberate hold when the script calls for one.
+
+At board, ink and lettered phone size, compare adjacent views without dialogue. Have an independent reader name what moves, what stays fixed and which side of a barrier each element occupies. Record the evidence in the environment review. If joints read as fittings, or intended motion reads as fixed scenery, revise the model or ink and repeat the check. Matching text alone cannot clear the art.

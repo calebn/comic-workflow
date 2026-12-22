@@ -2,6 +2,7 @@
 
 from positions import declared_cast
 from scene_review import ROOT, fingerprint, load, local, sha
+from series import STYLE
 
 
 def registry():
@@ -30,6 +31,15 @@ def draft(records):
         name: {trait: {"observed": "", "evidence": ""} for trait in record["traits"]}
         for name, record in records.items()
     }
+
+
+def portrait_first(record):
+    references = record["references"]
+    if not references:
+        raise ValueError("Identity record has no references")
+    prefix = STYLE.get("portrait_prefix", "")
+    portrait = next((ref for ref in references if ref.startswith(prefix)), references[0])
+    return [portrait, *(ref for ref in references if ref != portrait)]
 
 
 def source(records, hashes=None):

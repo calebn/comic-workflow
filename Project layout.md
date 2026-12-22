@@ -46,7 +46,7 @@ A new issue can start in `Studio/Issues/NNN - Title/`. Use `Edition N/` inside i
 | Writing | `Story.md`, `panels.tsv` | `Script review/` |
 | Staging | `Scenes/`, indexed shot specifications in `Blocking/` | Matching boards, `Geometry/`, `Photography/`, and `Roughs/` |
 | Illustration | `Studies/`, `Art/`, and panel instructions | `Panels/<panel-id>/`, `Census/`, `Passes/`, and `ReviewRounds/` |
-| Assembly | `Lettering/` and `reader-layout.json` | `Pages/`, `Read.html`, and proof files |
+| Assembly | `Lettering/`, `reader-layout.json`, and `Layout review.json` | `Pages/`, `Read.html`, and proof files |
 | Issue-specific work | `Production/` | Build scripts, experiments, and dated or versioned outputs |
 
 Keep the shot path in `panels.tsv` current. A geometry folder identifies the exact rendering inputs. Preserve earlier versions while receipts point to them. A generated image can be the source for a later review.

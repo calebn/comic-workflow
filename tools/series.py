@@ -1,6 +1,7 @@
 import importlib.util
 import json
 import os
+import re
 import subprocess
 import sys
 from pathlib import Path
@@ -90,3 +91,13 @@ ARCHIVE_STORIES = {
 }
 if ARCHIVE_STORIES.keys() - ARCHIVE:
     raise ValueError("Only archived editions can use a different story file")
+
+layout_migration = production.get("layout_review_migration", {})
+if not isinstance(layout_migration, dict) or any(
+    not isinstance(digest, str) or not re.fullmatch(r"[0-9a-f]{64}", digest)
+    for digest in layout_migration.values()
+):
+    raise ValueError("Layout review migration must map exact edition paths to frozen proof digests")
+LAYOUT_MIGRATION = {
+    local_path(issue, "Issues"): digest for issue, digest in layout_migration.items()
+}

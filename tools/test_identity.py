@@ -41,6 +41,12 @@ class IdentityTest(unittest.TestCase):
         self.row = {"panel_id": "P1", "page": "1", "shot_file": "shot.json"}
         self.records = identity.profiles(self.issue, self.row)
 
+    def test_portrait_precedes_off_model_pose(self):
+        record = {"references": ["Art/Models/pose.png", "Art/Sources/Morgan.png", "Art/Characters/study.png"]}
+        with patch.object(identity, "STYLE", {"portrait_prefix": "Art/Sources/"}):
+            self.assertEqual(identity.portrait_first(record), ["Art/Sources/Morgan.png", "Art/Models/pose.png", "Art/Characters/study.png"])
+        self.assertEqual(record["references"][0], "Art/Models/pose.png")
+
     def test_draft_and_visible_or_hidden(self):
         self.assertEqual(
             identity.draft(self.records),

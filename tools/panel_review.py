@@ -3,6 +3,8 @@
 from html import escape
 from urllib.parse import quote
 
+import appearance
+import repair_progress
 import identity
 import locations
 import proof_state
@@ -23,7 +25,7 @@ from scene_review import (
 )
 
 ROLES = {
-    "identity": "Compare each trait with the portrait and pose guide. Check for omitted actors and record observations.",
+    "identity": "Compare each trait with the approved portrait first. Use the pose guide for camera and posture. Check for omitted actors and record observations.",
     "staging": "Script Supervisor. Compare the ink with the 3D shot, scene handoff, moves and both neighbors. Check camera, poses, anatomy, hands and props. Record an environment observation against the location card. Trace openings, sightlines, fixed landmarks, weather and light through the cut. Give a repair and retest for drift.",
     "director": "Read the clean panel and neighbors silently first. Record first_read, rhythm, page_read on the 400px page and one performance observation per actor. Compare focus, framing, timing, eyelines, expressions and pose with the direction. Give a repair and retest for each missed beat.",
     "story": "Read the action silently, then compare the script, speaker, dialogue, lettering and reading order.",
@@ -61,6 +63,8 @@ def roles(packet):
             " After the silent read, compare each earlier frame in callbacks at "
             "400px and full size. Answer each question in callbacks by earlier ID."
         )
+    if "face_cast" in packet:
+        roles["identity"] += appearance.FACE_TASK
     if "art_reviews" in packet:
         for role, task in packet["art_reviews"].items():
             roles[role] += " " + task
@@ -111,6 +115,8 @@ def read_report(base, role, packet):
         list(prop_review.ink(packet["continuity"], report.get("handling")))
     if role == "staging" and review_rules:
         review_rules.review_staging(report, frame, check_fields)
+    if role == "identity" and "face_cast" in packet:
+        appearance.check(appearance.notes(report, packet["face_cast"], "face_likeness"), check_fields)
     if role in packet.get("art_reviews", {}):
         review_rules.check_art(report, packet["art_cast"], check_fields)
     for n, item in enumerate(report["findings"], 1):
@@ -202,11 +208,19 @@ def snapshot(issue, key, rows, cache):
         "profiles": records,
         "source": identity.receipt(key, context[key]["proof"], records, cache),
     }
+    face_cast = (
+        review_rules.art_cast(rows[key], records)
+        if getattr(review_rules, "art_cast", None) else sorted(records)
+    )
     if issue.resolve() not in ARCHIVE:
         data["continuity"] = proof_state.ink(issue, rows, key, cache)
         if getattr(review_rules, "art_tasks", None):
             data["art_reviews"] = review_rules.art_tasks(context[key])
-            data["art_cast"] = review_rules.art_cast(rows[key], records)
+            data["art_cast"] = face_cast
+    data["portraits"] = {
+        name: identity.portrait_first(record)[0] for name, record in records.items()
+    }
+    data["face_cast"] = face_cast
     if links:
         data["callbacks"] = links
         data["neighbors"] = neighbors
@@ -403,6 +417,11 @@ def decision(issue, packet):
             record, reports["staging"].get("characters")
         ):
             by_route[route].append({"repair": repair})
+    if "face_cast" in packet:
+        for route, item in appearance.repairs(
+            appearance.notes(reports["identity"], packet["face_cast"], "face_likeness")
+        ):
+            by_route[route].append(item)
     for role in packet.get("art_reviews", {}):
         for route, item in review_rules.art_repairs(reports[role], packet["art_cast"]):
             by_route[route].append(item)
@@ -512,7 +531,11 @@ def run(issue, key, action):
             "judge_assignment": judge_assignment(issue, packet),
         }
     if action == "check":
-        return decision(issue, packet)
+        result = decision(issue, packet)
+        ledger = folder(issue, packet).parent / "repair-progress.json"
+        if ledger.is_file():
+            result["repair_progress"] = repair_progress.evaluate(load(ledger))
+        return result
     return accept(issue, packet)
 
 
