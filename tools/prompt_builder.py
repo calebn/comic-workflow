@@ -17,15 +17,21 @@ except ImportError:
 
 AnatomicalSide = Literal["L", "R"]
 ProjectedSide = Literal["viewer's left", "viewer's right", "far side"]
+HoodState = Literal["none", "lowered", "raised"]
 
 DEFAULT_E5_STYLE_PREFIX = (
-    "tmr_ink_style, crisp hand-inked graphic novel illustration, rich cel-shaded tones"
+    "tmr_e5_etched, dark fantasy graphic novel illustration with fine directional "
+    "scratchboard pen crosshatching and tactile dry-brush micro-texture on every surface, "
+    "radiant golden-amber rim highlights contrasting against deep cool slate-indigo shadows, "
+    "crisp fine ink contours"
 )
 DEFAULT_LIGHTING = "warm amber rim light and deep slate-indigo shadow pools"
 
-_ANATOMICAL_SIDE_WORDS: dict[str, str] = {
-    "L": "left",
-    "R": "right",
+_VALID_ANATOMICAL_SIDES = frozenset({"L", "R"})
+_HOOD_STATE_PHRASES: dict[str, str] = {
+    "none": "",
+    "lowered": "lowered hood folded behind the neck, bareheaded",
+    "raised": "hood raised over the head",
 }
 _CANDLELIGHT_RE = re.compile(r"\bcandle[- ]?(?:light|lit)\b", re.IGNORECASE)
 
@@ -76,7 +82,7 @@ def project_anatomical_side(
       so `0 deg` is front view, `+deg` orbits toward hero's anatomical left (+X),
       `-deg` orbits toward hero's anatomical right (-X), and `±180 deg` is rear view.
     """
-    if anatomical_side not in _ANATOMICAL_SIDE_WORDS:
+    if anatomical_side not in _VALID_ANATOMICAL_SIDES:
         raise ValueError(f"anatomical_side must be 'L' or 'R', got {anatomical_side!r}")
     az_deg = _require_finite_float(camera_azimuth_deg, "camera_azimuth_deg")
     occ = _require_finite_float(occlusion_dot, "occlusion_dot")
@@ -110,11 +116,14 @@ def resolve_asymmetric_prop(
     occlusion_dot: float = 0.75,
     label: str = "asymmetric_prop",
 ) -> str | None:
-    """Resolve `{side}` on one asymmetric prop entry, returning None if occluded on the far side."""
+    """Resolve `{side}` / `{viewer_side}` on one asymmetric prop entry to camera-relative phrasing.
+
+    Returns None when the prop is occluded on the far side.
+    """
     if not isinstance(prop, Mapping):
         raise ValueError(f"{label} must be a mapping")
     side = prop.get("side")
-    if side not in _ANATOMICAL_SIDE_WORDS:
+    if side not in _VALID_ANATOMICAL_SIDES:
         raise ValueError(f"{label}.side must be 'L' or 'R', got {side!r}")
     raw_text = _require_non_empty_str(prop.get("text"), f"{label}.text")
 
@@ -126,13 +135,9 @@ def resolve_asymmetric_prop(
     if viewer_side == "far side":
         return None
 
-    anatomical_word = _ANATOMICAL_SIDE_WORDS[side]
-    resolved = raw_text.replace("{viewer_side}", viewer_side)
-    if "{side}" in resolved:
-        stripped = resolved.rstrip(" .,;:")
-        replacement = f"{anatomical_word} side" if stripped.endswith("{side}") else anatomical_word
-        resolved = resolved.replace("{side}", replacement)
-    if viewer_side not in resolved:
+    has_placeholder = "{side}" in raw_text or "{viewer_side}" in raw_text
+    resolved = raw_text.replace("{viewer_side}", viewer_side).replace("{side}", viewer_side)
+    if not has_placeholder and viewer_side not in resolved:
         resolved = f"{resolved} ({viewer_side})"
     return resolved.strip()
 
@@ -171,6 +176,7 @@ def compose_character_prompt(
     action: str = "",
     lighting: str = DEFAULT_LIGHTING,
     style_prefix: str = DEFAULT_E5_STYLE_PREFIX,
+    hood_state: HoodState = "none",
     scene_has_candle: bool = False,
     allow_negative_phrases: bool = False,
     occlusion_dot: float = 0.75,
@@ -178,6 +184,10 @@ def compose_character_prompt(
     """Compose a positive-only Edition 5 prompt for Z-Image-Turbo with projected prop sides."""
     if not isinstance(profile, Mapping):
         raise ValueError("profile must be a mapping")
+    if not isinstance(hood_state, str) or hood_state not in _HOOD_STATE_PHRASES:
+        raise ValueError(
+            f"hood_state must be one of 'none', 'lowered', 'raised', got {hood_state!r}"
+        )
     clean_angle = _require_non_empty_str(angle_label, "angle_label")
     _require_finite_float(camera_azimuth_deg, "camera_azimuth_deg")
 
@@ -223,6 +233,10 @@ def compose_character_prompt(
         if text:
             segments.append(text.strip(" ,"))
 
+    hood_phrase = _HOOD_STATE_PHRASES[hood_state]
+    if hood_phrase:
+        segments.append(hood_phrase)
+
     composed = ", ".join(part for part in segments if part)
     return validate_character_prompt(
         composed,
@@ -240,6 +254,12 @@ def cli(argv: list[str] | None = None) -> int:
     parser.add_argument("--action", default="", help="Optional pose/action")
     parser.add_argument("--lighting", default=DEFAULT_LIGHTING, help="Lighting description")
     parser.add_argument("--style-prefix", default=DEFAULT_E5_STYLE_PREFIX, help="Edition 5 style prefix")
+    parser.add_argument(
+        "--hood-state",
+        choices=("none", "lowered", "raised"),
+        default="none",
+        help="Optional hood posture state",
+    )
     parser.add_argument("--scene-has-candle", action="store_true")
     args = parser.parse_args(argv)
 
@@ -256,6 +276,7 @@ def cli(argv: list[str] | None = None) -> int:
         action=args.action,
         lighting=args.lighting,
         style_prefix=args.style_prefix,
+        hood_state=args.hood_state,
         scene_has_candle=args.scene_has_candle,
     )
     print(prompt)

@@ -80,6 +80,47 @@ class PromptBuilderTests(unittest.TestCase):
             with self.assertRaises(ValueError):
                 prompt_builder.project_anatomical_side("L", bad_az)  # type: ignore[arg-type]
 
+    def test_default_style_prefix_uses_etched_edition_5_phrasing(self):
+        prefix = prompt_builder.DEFAULT_E5_STYLE_PREFIX
+        self.assertIn("tmr_e5_etched", prefix)
+        self.assertIn("scratchboard pen crosshatching", prefix)
+        self.assertIn("dry-brush micro-texture", prefix)
+        self.assertNotIn("cel-shaded", prefix.lower())
+        self.assertNotIn("flat", prefix.lower())
+        self.assertNotIn("tmr_ink_style", prefix)
+
+    def test_resolve_asymmetric_prop_uses_viewer_side_only(self):
+        resolved_r = prompt_builder.resolve_asymmetric_prop(
+            {"side": "R", "text": "hatband knot above his {side} temple"},
+            0.0,
+        )
+        self.assertEqual(resolved_r, "hatband knot above his viewer's left temple")
+        assert resolved_r is not None
+        self.assertNotIn("right", resolved_r.lower())
+
+        resolved_l = prompt_builder.resolve_asymmetric_prop(
+            {"side": "L", "text": "recurve bow slung on {viewer_side}"},
+            0.0,
+        )
+        self.assertEqual(resolved_l, "recurve bow slung on viewer's right")
+        assert resolved_l is not None
+        self.assertNotIn("left", resolved_l.lower())
+
+        resolved_untemplated = prompt_builder.resolve_asymmetric_prop(
+            {"side": "R", "text": "feather tucked in hatband"},
+            0.0,
+        )
+        self.assertEqual(resolved_untemplated, "feather tucked in hatband (viewer's left)")
+        assert resolved_untemplated is not None
+        self.assertNotIn("right", resolved_untemplated.lower())
+
+        self.assertIsNone(
+            prompt_builder.resolve_asymmetric_prop(
+                {"side": "R", "text": "hatband knot above his {side} temple"},
+                80.0,
+            )
+        )
+
     def test_compose_character_prompt_resolves_and_omits_asymmetric_props(self):
         profile = {
             "trigger": "wulfric_char",
@@ -99,10 +140,10 @@ class PromptBuilderTests(unittest.TestCase):
             expression="calm guarded gaze",
             action="hand resting on coat lapel",
         )
-        self.assertIn("tmr_ink_style", front)
+        self.assertIn("tmr_e5_etched", front)
         self.assertIn("wulfric_char", front)
-        self.assertIn("curved scar on his right temple (viewer's left)", front)
-        self.assertIn("dark leather quiver over left shoulder (viewer's right)", front)
+        self.assertIn("curved scar on his viewer's left temple", front)
+        self.assertIn("dark leather quiver over viewer's right shoulder", front)
         self.assertIn("calm guarded gaze", front)
         self.assertIn("hand resting on coat lapel", front)
         self.assertIn("warm amber rim light and deep slate-indigo shadow pools", front)
@@ -114,7 +155,7 @@ class PromptBuilderTests(unittest.TestCase):
             camera_azimuth_deg=80.0,
         )
         self.assertNotIn("scar", left_profile)
-        self.assertIn("dark leather quiver over left shoulder (viewer's right)", left_profile)
+        self.assertIn("dark leather quiver over viewer's right shoulder", left_profile)
 
         # Rear view 180 deg: L quiver flips to viewer's left, R scar flips to viewer's right
         rear = prompt_builder.compose_character_prompt(
@@ -122,8 +163,51 @@ class PromptBuilderTests(unittest.TestCase):
             angle_label="rear view",
             camera_azimuth_deg=180.0,
         )
-        self.assertIn("curved scar on his right temple (viewer's right)", rear)
-        self.assertIn("dark leather quiver over left shoulder (viewer's left)", rear)
+        self.assertIn("curved scar on his viewer's right temple", rear)
+        self.assertIn("dark leather quiver over viewer's left shoulder", rear)
+
+    def test_hood_state_appends_expected_phrase_and_validates(self):
+        profile = {"appearance": "elf ranger with pointed ears", "wardrobe": "forest cloak"}
+
+        none_default = prompt_builder.compose_character_prompt(
+            profile,
+            angle_label="three-quarter bust",
+            camera_azimuth_deg=38.0,
+        )
+        self.assertNotIn("hood", none_default.lower())
+
+        none_explicit = prompt_builder.compose_character_prompt(
+            profile,
+            angle_label="three-quarter bust",
+            camera_azimuth_deg=38.0,
+            hood_state="none",
+        )
+        self.assertEqual(none_explicit, none_default)
+
+        lowered = prompt_builder.compose_character_prompt(
+            profile,
+            angle_label="three-quarter bust",
+            camera_azimuth_deg=38.0,
+            hood_state="lowered",
+        )
+        self.assertTrue(lowered.endswith("lowered hood folded behind the neck, bareheaded"))
+
+        raised = prompt_builder.compose_character_prompt(
+            profile,
+            angle_label="three-quarter bust",
+            camera_azimuth_deg=38.0,
+            hood_state="raised",
+        )
+        self.assertTrue(raised.endswith("hood raised over the head"))
+
+        for bad_hood in ("up", "down", "", None, True, 1):
+            with self.assertRaises(ValueError):
+                prompt_builder.compose_character_prompt(
+                    profile,
+                    angle_label="three-quarter bust",
+                    camera_azimuth_deg=38.0,
+                    hood_state=bad_hood,  # type: ignore[arg-type]
+                )
 
     def test_guards_negative_phrases_and_stray_candlelight(self):
         profile = {"appearance": "elf ranger with bare ear"}
@@ -190,7 +274,27 @@ class PromptBuilderTests(unittest.TestCase):
                 )
             self.assertEqual(rc, 0)
             out = buf.getvalue().strip()
-            self.assertIn("recurve bow slung on left side (viewer's right)", out)
+            self.assertIn("recurve bow slung on viewer's right", out)
+            self.assertNotIn("hood", out.lower())
+
+            buf_lowered = io.StringIO()
+            with redirect_stdout(buf_lowered):
+                rc_lowered = prompt_builder.cli(
+                    [
+                        "--profile",
+                        str(profile_path),
+                        "--angle",
+                        "three-quarter bust",
+                        "--azimuth",
+                        "-38",
+                        "--hood-state",
+                        "lowered",
+                    ]
+                )
+            self.assertEqual(rc_lowered, 0)
+            self.assertTrue(
+                buf_lowered.getvalue().strip().endswith("lowered hood folded behind the neck, bareheaded")
+            )
 
 
 if __name__ == "__main__":
