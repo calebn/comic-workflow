@@ -80,11 +80,12 @@ class PromptBuilderTests(unittest.TestCase):
             with self.assertRaises(ValueError):
                 prompt_builder.project_anatomical_side("L", bad_az)  # type: ignore[arg-type]
 
-    def test_default_style_prefix_uses_etched_edition_5_phrasing(self):
+    def test_default_style_prefix_uses_ink_edition_5_phrasing(self):
         prefix = prompt_builder.DEFAULT_E5_STYLE_PREFIX
-        self.assertIn("tmr_e5_etched", prefix)
-        self.assertIn("scratchboard pen crosshatching", prefix)
-        self.assertIn("dry-brush micro-texture", prefix)
+        self.assertIn("tmr_e5_ink", prefix)
+        self.assertIn("directional scratchboard pen hatching", prefix)
+        self.assertIn("golden-orange rim highlights", prefix)
+        self.assertNotIn("tmr_e5_etched", prefix)
         self.assertNotIn("cel-shaded", prefix.lower())
         self.assertNotIn("flat", prefix.lower())
         self.assertNotIn("tmr_ink_style", prefix)
@@ -140,7 +141,7 @@ class PromptBuilderTests(unittest.TestCase):
             expression="calm guarded gaze",
             action="hand resting on coat lapel",
         )
-        self.assertIn("tmr_e5_etched", front)
+        self.assertIn("tmr_e5_ink", front)
         self.assertIn("wulfric_char", front)
         self.assertIn("curved scar on his viewer's left temple", front)
         self.assertIn("dark leather quiver over viewer's right shoulder", front)

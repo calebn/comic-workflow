@@ -884,6 +884,199 @@ class InkPanelTests(unittest.TestCase):
                 )
             self.assertIn("overlap", (err_ctx.exception.stderr or "").lower())
 
+    def test_square_head_box_from_bbox_and_validation(self):
+        # Centered bbox -> square padded by pad_px
+        self.assertEqual(
+            ink_panel.square_head_box_from_bbox([100, 80, 160, 160], 512, 512, pad_px=20),
+            (70, 60, 190, 180),
+        )
+        # Edge clamping near top-left preserves square dimensions
+        box_tl = ink_panel.square_head_box_from_bbox([2, 3, 42, 53], 512, 512, pad_px=20)
+        self.assertEqual(box_tl, (0, 0, 90, 90))
+        # Edge clamping near bottom-right preserves square dimensions
+        box_br = ink_panel.square_head_box_from_bbox([470, 460, 510, 505], 512, 512, pad_px=20)
+        self.assertEqual(box_br, (427, 427, 512, 512))
+        # Oversized bbox clamps square side to min(full_w, full_h)
+        self.assertEqual(
+            ink_panel.square_head_box_from_bbox([10, 10, 200, 180], 256, 192, pad_px=50),
+            (9, 0, 201, 192),
+        )
+
+        for bad_box in (
+            [10, 20, 30],
+            [10, 20, 10, 50],
+            [10, 20, 50, 20],
+            [-30, 10, -5, 50],
+            "10,20,30,40",
+            [True, 0, 10, 10],
+        ):
+            with self.assertRaises(ValueError):
+                ink_panel.square_head_box_from_bbox(bad_box, 256, 256)  # type: ignore[arg-type]
+
+    def test_passes_manifest_head_bbox_parsing_and_validation(self):
+        with TemporaryDirectory() as tmp:
+            root = Path(tmp)
+            passes_dir = root / "passes"
+            passes_dir.mkdir()
+            png = _make_png(256, 192)
+            (passes_dir / "lit.png").write_bytes(png)
+            (passes_dir / "lineart.png").write_bytes(png)
+            (passes_dir / "mask_Wulfric.png").write_bytes(png)
+            (passes_dir / "mask_Ru.png").write_bytes(png)
+            (passes_dir / "passes.json").write_text(
+                json.dumps(
+                    {
+                        "width": 256,
+                        "height": 192,
+                        "lit": "lit.png",
+                        "lineart": "lineart.png",
+                        "masks": {"Wulfric": "mask_Wulfric.png", "Ru": "mask_Ru.png"},
+                        "actors": {
+                            "Wulfric": {"camera_azimuth_deg": 0.0, "head_bbox": [24, 16, 72, 64]},
+                            "Ru": {"camera_azimuth_deg": -38.0, "head_bbox": None},
+                        },
+                    }
+                ),
+                encoding="utf-8",
+            )
+
+            spec = ink_panel.validate_panel_spec(
+                {
+                    "schema_version": 1,
+                    "passes_manifest": "passes/passes.json",
+                    "pass1": {"prompt": "tmr_e5_ink, gothic comic panel"},
+                    "actors": [
+                        {"name": "Wulfric", "prompt": "dark elf portrait"},
+                        {"name": "Ru", "prompt": "tiefling portrait", "use_3d_head_bbox": False},
+                    ],
+                },
+                base_dir=root,
+            )
+            self.assertEqual(spec.actor_head_bboxes, {"Wulfric": (24, 16, 72, 64)})
+            self.assertTrue(spec.actors[0].use_3d_head_bbox)
+            self.assertFalse(spec.actors[1].use_3d_head_bbox)
+
+            # Invalid head_bbox in passes.json rejected
+            for bad_bbox in ([24, 16, 300, 64], [24, 16, 24, 64], [24, 16, 72], "bad"):
+                (passes_dir / "passes_bad.json").write_text(
+                    json.dumps(
+                        {
+                            "width": 256,
+                            "height": 192,
+                            "lit": "lit.png",
+                            "lineart": "lineart.png",
+                            "masks": {"Wulfric": "mask_Wulfric.png"},
+                            "actors": {"Wulfric": {"head_bbox": bad_bbox}},
+                        }
+                    ),
+                    encoding="utf-8",
+                )
+                with self.assertRaises(ValueError):
+                    ink_panel.validate_panel_spec(
+                        {
+                            "schema_version": 1,
+                            "passes_manifest": "passes/passes_bad.json",
+                            "pass1": {"prompt": "gothic comic panel"},
+                            "actors": [{"name": "Wulfric", "prompt": "dark elf"}],
+                        },
+                        base_dir=root,
+                    )
+
+    @unittest.skipUnless(HAS_PIL_NUMPY, "PIL and numpy required for image math tests")
+    def test_use_3d_head_bbox_dispatch_and_fallback(self):
+        with TemporaryDirectory() as tmp:
+            root = Path(tmp)
+            passes_dir = root / "passes"
+            passes_dir.mkdir()
+            Image.new("RGB", (256, 192), (100, 110, 120)).save(passes_dir / "lit.png")
+            Image.new("L", (256, 192), 255).save(passes_dir / "lineart.png")
+
+            # Mask sits on the RIGHT side (x=[160..220], y=[40..170]) while 3D head_bbox
+            # explicitly targets LEFT side [24, 16, 72, 64] so dispatch difference is unambiguous.
+            mw = np.zeros((192, 256), dtype=np.uint8)
+            mw[40:170, 160:220] = 255
+            Image.fromarray(mw, mode="L").save(passes_dir / "mask_Wulfric.png")
+
+            (passes_dir / "passes.json").write_text(
+                json.dumps(
+                    {
+                        "width": 256,
+                        "height": 192,
+                        "lit": "lit.png",
+                        "lineart": "lineart.png",
+                        "masks": {"Wulfric": "mask_Wulfric.png"},
+                        "actors": {
+                            "Wulfric": {"camera_azimuth_deg": 0.0, "head_bbox": [24, 16, 72, 64]}
+                        },
+                    }
+                ),
+                encoding="utf-8",
+            )
+
+            spec_3d = root / "spec_3d.json"
+            spec_3d.write_text(
+                json.dumps(
+                    {
+                        "schema_version": 1,
+                        "passes_manifest": "passes/passes.json",
+                        "style_lora": None,
+                        "pass1": {"prompt": "gothic ink panel"},
+                        "actors": [{"name": "Wulfric", "prompt": "dark elf man", "pad_px": 16}],
+                    }
+                ),
+                encoding="utf-8",
+            )
+            out_3d = root / "out_3d"
+            ink_panel.run_panel_pipeline(
+                spec_path=spec_3d,
+                out_dir=out_3d,
+                prepare_only=True,
+                mflux_python=Path(sys.executable),
+            )
+            plan_3d = json.loads((out_3d / "plan.json").read_text(encoding="utf-8"))
+            self.assertEqual(
+                tuple(plan_3d["head_boxes"]["Wulfric"]),
+                ink_panel.square_head_box_from_bbox([24, 16, 72, 64], 256, 192, pad_px=16),
+            )
+
+            # use_3d_head_bbox=False forces 2D mask compute_head_box fallback
+            spec_2d = root / "spec_2d.json"
+            spec_2d.write_text(
+                json.dumps(
+                    {
+                        "schema_version": 1,
+                        "passes_manifest": "passes/passes.json",
+                        "style_lora": None,
+                        "pass1": {"prompt": "gothic ink panel"},
+                        "actors": [
+                            {
+                                "name": "Wulfric",
+                                "prompt": "dark elf man",
+                                "pad_px": 16,
+                                "head_fraction": 0.44,
+                                "use_3d_head_bbox": False,
+                            }
+                        ],
+                    }
+                ),
+                encoding="utf-8",
+            )
+            out_2d = root / "out_2d"
+            ink_panel.run_panel_pipeline(
+                spec_path=spec_2d,
+                out_dir=out_2d,
+                prepare_only=True,
+                mflux_python=Path(sys.executable),
+            )
+            plan_2d = json.loads((out_2d / "plan.json").read_text(encoding="utf-8"))
+            self.assertEqual(
+                tuple(plan_2d["head_boxes"]["Wulfric"]),
+                ink_panel.compute_head_box(
+                    passes_dir / "mask_Wulfric.png", 256, 192, head_fraction=0.44, pad_px=16
+                ),
+            )
+            self.assertNotEqual(plan_3d["head_boxes"]["Wulfric"], plan_2d["head_boxes"]["Wulfric"])
+
 
 if __name__ == "__main__":
     unittest.main()

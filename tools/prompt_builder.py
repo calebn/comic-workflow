@@ -20,10 +20,10 @@ ProjectedSide = Literal["viewer's left", "viewer's right", "far side"]
 HoodState = Literal["none", "lowered", "raised"]
 
 DEFAULT_E5_STYLE_PREFIX = (
-    "tmr_e5_etched, dark fantasy graphic novel illustration with fine directional "
-    "scratchboard pen crosshatching and tactile dry-brush micro-texture on every surface, "
-    "radiant golden-amber rim highlights contrasting against deep cool slate-indigo shadows, "
-    "crisp fine ink contours"
+    "tmr_e5_ink, hand-inked gothic dark fantasy graphic novel comic art, crisp bold black "
+    "pen outlines and dense intricate directional scratchboard pen hatching across wood grain, "
+    "skin, hair, and cloth, vibrant radiant golden-orange rim highlights contrasting sharply "
+    "against deep cool slate-indigo shadows"
 )
 DEFAULT_LIGHTING = "warm amber rim light and deep slate-indigo shadow pools"
 

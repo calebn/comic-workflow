@@ -2,7 +2,7 @@
 from __future__ import annotations
 
 import argparse
-from dataclasses import asdict, dataclass
+from dataclasses import asdict, dataclass, field
 from datetime import datetime, timezone
 import hashlib
 import json
@@ -383,6 +383,7 @@ class ActorPass2Spec:
     feather_px: float = 8.0
     box_margin_px: int | None = None
     allow_overlap: bool = False
+    use_3d_head_bbox: bool = True
 
 
 def resolve_box_margin_px(
@@ -410,6 +411,7 @@ class PanelInkSpec:
     actors: tuple[ActorPass2Spec, ...]
     allow_negative_phrases: bool = False
     passes_manifest: Path | None = None
+    actor_head_bboxes: dict[str, tuple[int, int, int, int]] = field(default_factory=dict)
 
 
 def _parse_lora_spec(raw: Any, base_dir: Path, label: str) -> LoraSpec | None:
@@ -567,6 +569,46 @@ def validate_panel_spec(raw: Mapping[str, Any], *, base_dir: Path | None = None)
     if height < 16 or height % 16 != 0:
         raise ValueError(f"height must be a multiple of 16 (>= 16), got {height}")
 
+    actor_head_bboxes: dict[str, tuple[int, int, int, int]] = {}
+    if has_manifest and passes_obj.get("actors") is not None:
+        passes_actors = _require_dict(passes_obj.get("actors"), "passes.actors")
+        seen_bbox_actors: set[str] = set()
+        for raw_actor, raw_meta in passes_actors.items():
+            actor_key = _require_safe_segment(raw_actor, "passes.actors key")
+            folded_actor = actor_key.casefold()
+            if folded_actor in seen_bbox_actors:
+                raise ValueError(f"Duplicate actor in passes.actors: {actor_key!r}")
+            seen_bbox_actors.add(folded_actor)
+            meta = _require_dict(raw_meta, f"passes.actors[{actor_key!r}]")
+            raw_bbox = meta.get("head_bbox")
+            if raw_bbox is None:
+                continue
+            if (
+                isinstance(raw_bbox, (str, bytes))
+                or not isinstance(raw_bbox, Sequence)
+                or len(raw_bbox) != 4
+            ):
+                raise ValueError(
+                    f"passes.actors[{actor_key!r}].head_bbox must be a 4-element [x0, y0, x1, y1] list"
+                )
+            bx0 = _require_non_bool_int(
+                raw_bbox[0], f"passes.actors[{actor_key!r}].head_bbox[0]", minimum=0, maximum=width
+            )
+            by0 = _require_non_bool_int(
+                raw_bbox[1], f"passes.actors[{actor_key!r}].head_bbox[1]", minimum=0, maximum=height
+            )
+            bx1 = _require_non_bool_int(
+                raw_bbox[2], f"passes.actors[{actor_key!r}].head_bbox[2]", minimum=0, maximum=width
+            )
+            by1 = _require_non_bool_int(
+                raw_bbox[3], f"passes.actors[{actor_key!r}].head_bbox[3]", minimum=0, maximum=height
+            )
+            if bx1 <= bx0 or by1 <= by0:
+                raise ValueError(
+                    f"passes.actors[{actor_key!r}].head_bbox must have positive area, got {[bx0, by0, bx1, by1]}"
+                )
+            actor_head_bboxes[actor_key] = (bx0, by0, bx1, by1)
+
     style_lora = _parse_lora_spec(root.get("style_lora"), resolved_base, "style_lora")
     cel_guide = parse_cel_guide_config(root.get("cel_guide"))
 
@@ -680,6 +722,9 @@ def validate_panel_spec(raw: Mapping[str, Any], *, base_dir: Path | None = None)
                 allow_overlap=_require_bool(
                     item.get("allow_overlap", False), f"actors[{idx}].allow_overlap"
                 ),
+                use_3d_head_bbox=_require_bool(
+                    item.get("use_3d_head_bbox", True), f"actors[{idx}].use_3d_head_bbox"
+                ),
             )
         )
 
@@ -696,6 +741,7 @@ def validate_panel_spec(raw: Mapping[str, Any], *, base_dir: Path | None = None)
         actors=tuple(actors),
         allow_negative_phrases=allow_negative_phrases,
         passes_manifest=passes_manifest_path,
+        actor_head_bboxes=actor_head_bboxes,
     )
 
 
@@ -800,6 +846,47 @@ def build_cel_inked_guide(
     return _atomic_save_png(inked, dest)
 
 
+def square_head_box_from_bbox(
+    head_bbox: Sequence[int | float],
+    full_w: int,
+    full_h: int,
+    pad_px: int = 36,
+) -> tuple[int, int, int, int]:
+    """Convert a [x0, y0, x1, y1] head bounding box into a clamped square crop box padded by pad_px."""
+    _require_non_bool_int(full_w, "full_w", minimum=1)
+    _require_non_bool_int(full_h, "full_h", minimum=1)
+    _require_non_bool_int(pad_px, "pad_px", minimum=0)
+    if (
+        isinstance(head_bbox, (str, bytes))
+        or not isinstance(head_bbox, Sequence)
+        or len(head_bbox) != 4
+    ):
+        raise ValueError("head_bbox must be a 4-element [x0, y0, x1, y1] sequence")
+    bx0, by0, bx1, by1 = (
+        _require_finite_float(head_bbox[i], f"head_bbox[{i}]", minimum=-1e9)
+        for i in range(4)
+    )
+    if bx1 <= bx0 or by1 <= by0:
+        raise ValueError(f"head_bbox must have x1 > x0 and y1 > y0, got {list(head_bbox)}")
+
+    hx0 = max(0, min(full_w, int(math.floor(bx0))))
+    hy0 = max(0, min(full_h, int(math.floor(by0))))
+    hx1 = max(0, min(full_w, int(math.ceil(bx1))))
+    hy1 = max(0, min(full_h, int(math.ceil(by1))))
+    if hx1 <= hx0 or hy1 <= hy0:
+        raise ValueError(
+            f"head_bbox has no positive area inside {(full_w, full_h)}: {list(head_bbox)}"
+        )
+
+    side = max(hy1 - hy0, hx1 - hx0) + pad_px * 2
+    side = max(1, min(side, full_w, full_h))
+    cx = (hx0 + hx1) // 2
+    cy = (hy0 + hy1) // 2
+    left = max(0, min(full_w - side, cx - side // 2))
+    top = max(0, min(full_h - side, cy - side // 2))
+    return (left, top, left + side, top + side)
+
+
 def compute_head_box(
     mask_img_or_path: Any,
     full_w: int,
@@ -839,13 +926,7 @@ def compute_head_box(
         raise ValueError(f"Empty thresholded head band for mask (y0={y0}, head_y1={head_y1})")
 
     hx0, _, hx1, _ = hbbox
-    side = max(head_y1 - y0, hx1 - hx0) + pad_px * 2
-    side = max(1, min(side, full_w, full_h))
-    cx = (hx0 + hx1) // 2
-    cy = (y0 + head_y1) // 2
-    left = max(0, min(full_w - side, cx - side // 2))
-    top = max(0, min(full_h - side, cy - side // 2))
-    return (left, top, left + side, top + side)
+    return square_head_box_from_bbox((hx0, y0, hx1, head_y1), full_w, full_h, pad_px=pad_px)
 
 
 def _boxes_overlap(box_a: tuple[int, int, int, int], box_b: tuple[int, int, int, int]) -> bool:
@@ -1041,6 +1122,12 @@ def _spec_to_job_payload(
                     actor.pad_px, actor.dilate_px, actor.box_margin_px
                 ),
                 "allow_overlap": actor.allow_overlap,
+                "use_3d_head_bbox": actor.use_3d_head_bbox,
+                "head_bbox": (
+                    list(spec.actor_head_bboxes[actor.name])
+                    if actor.name in spec.actor_head_bboxes
+                    else None
+                ),
                 "lora_paths": _actor_loras(spec, actor)[0],
                 "lora_scales": _actor_loras(spec, actor)[1],
             }
@@ -1093,13 +1180,23 @@ def run_mlx_worker(job_path: Path, out_result_path: Path) -> dict[str, Any]:
         if name not in masks:
             raise ValueError(f"actors[{idx}].name {name!r} not found in masks")
         actor["name"] = name
-        head_boxes[name] = compute_head_box(
-            masks[name],
-            full_w,
-            full_h,
-            head_fraction=float(actor["head_fraction"]),
-            pad_px=int(actor["pad_px"]),
-        )
+        use_3d = bool(actor.get("use_3d_head_bbox", True))
+        raw_3d_bbox = actor.get("head_bbox")
+        if use_3d and raw_3d_bbox is not None:
+            head_boxes[name] = square_head_box_from_bbox(
+                raw_3d_bbox,
+                full_w,
+                full_h,
+                pad_px=int(actor["pad_px"]),
+            )
+        else:
+            head_boxes[name] = compute_head_box(
+                masks[name],
+                full_w,
+                full_h,
+                head_fraction=float(actor["head_fraction"]),
+                pad_px=int(actor["pad_px"]),
+            )
         allow_map[name] = bool(actor.get("allow_overlap", False))
     assert_non_overlapping_boxes(head_boxes, allow_overlap=allow_map)
 
