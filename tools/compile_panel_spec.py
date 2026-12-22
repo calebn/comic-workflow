@@ -30,14 +30,81 @@ POP_B_CEL_GUIDE: dict[str, Any] = {
 }
 
 _VALID_HOOD_STATES = frozenset({"none", "lowered", "raised"})
+_ALLOWED_SHOT_SPEC_KEYS = frozenset(
+    {
+        "panel_id",
+        "scene_setting",
+        "setting",
+        "scene_lighting",
+        "style_prefix",
+        "style_lora",
+        "scene_has_candle",
+        "allow_negative_phrases",
+        "pass1",
+        "cel_guide",
+        "actors",
+        "props",
+    }
+)
+_ALLOWED_PASS1_KEYS = frozenset({"seed", "image_strength", "steps"})
+_ALLOWED_ACTOR_KEYS = frozenset(
+    {
+        "name",
+        "angle_label",
+        "pass1_angle_label",
+        "expression",
+        "action",
+        "pass2_action",
+        "position_phrase",
+        "lighting",
+        "hood_state",
+        "camera_azimuth_deg",
+        "style_scale",
+        "lora_scale",
+        "character_lora_scale",
+        "seed",
+        "image_strength",
+        "steps",
+        "size",
+        "head_fraction",
+        "pad_px",
+        "guide_blend",
+        "dilate_px",
+        "feather_px",
+        "box_margin_px",
+        "allow_overlap",
+        "use_3d_head_bbox",
+    }
+)
+_ALLOWED_PROP_KEYS = frozenset(
+    {
+        "name",
+        "prompt",
+        "character_lora_owner",
+        "lora_scale",
+        "character_lora_scale",
+        "style_scale",
+        "seed",
+        "image_strength",
+        "steps",
+        "size",
+        "pad_px",
+        "guide_blend",
+        "dilate_px",
+        "feather_px",
+        "box_margin_px",
+    }
+)
 
 
 @dataclass(frozen=True)
 class ShotActorSpec:
     name: str
     angle_label: str | None = None
+    pass1_angle_label: str | None = None
     expression: str = ""
     action: str = ""
+    pass2_action: str = ""
     position_phrase: str = ""
     lighting: str | None = None
     hood_state: HoodState | None = None
@@ -86,8 +153,8 @@ class ShotSpec:
     scene_has_candle: bool = False
     allow_negative_phrases: bool = False
     pass1_seed: int = 42
-    pass1_image_strength: float = 0.16
-    pass1_steps: int = 9
+    pass1_image_strength: float = 0.27
+    pass1_steps: int = 10
     cel_guide: dict[str, Any] = field(default_factory=lambda: dict(POP_B_CEL_GUIDE))
     actors: tuple[ShotActorSpec, ...] = ()
     props: tuple[ShotPropSpec, ...] = ()
@@ -119,6 +186,7 @@ class _ResolvedActorContext:
     profile: Mapping[str, Any]
     camera_azimuth_deg: float
     angle_label: str
+    pass1_angle_label: str
     hood_state: HoodState
     lighting: str
 
@@ -127,6 +195,19 @@ def _require_mapping(value: Any, label: str) -> Mapping[str, Any]:
     if not isinstance(value, Mapping):
         raise ValueError(f"{label} must be a mapping")
     return value
+
+
+def _reject_unknown_keys(
+    mapping: Mapping[str, Any],
+    allowed_keys: frozenset[str],
+    label: str,
+) -> None:
+    unknown = sorted(str(key) for key in mapping.keys() if key not in allowed_keys)
+    if unknown:
+        raise ValueError(
+            f"Unknown key(s) in {label}: {', '.join(unknown)} "
+            f"(allowed: {', '.join(sorted(allowed_keys))})"
+        )
 
 
 def _require_non_empty_str(value: Any, label: str) -> str:
@@ -224,6 +305,7 @@ def _parse_style_lora(raw: Any, label: str = "style_lora") -> dict[str, Any] | N
 
 def _parse_shot_spec(raw: Mapping[str, Any]) -> ShotSpec:
     root = _require_mapping(raw, "shot_spec")
+    _reject_unknown_keys(root, _ALLOWED_SHOT_SPEC_KEYS, "shot_spec")
     panel_id = _require_non_empty_str(root.get("panel_id"), "shot_spec.panel_id")
     scene_setting = _optional_str(
         root.get("scene_setting", root.get("setting")), "shot_spec.scene_setting", default=""
@@ -253,9 +335,10 @@ def _parse_shot_spec(raw: Mapping[str, Any]) -> ShotSpec:
         pass1_map: Mapping[str, Any] = {}
     else:
         pass1_map = _require_mapping(raw_pass1, "shot_spec.pass1")
+    _reject_unknown_keys(pass1_map, _ALLOWED_PASS1_KEYS, "shot_spec.pass1")
     pass1_seed = _require_non_bool_int(pass1_map.get("seed", 42), "shot_spec.pass1.seed", minimum=0)
     pass1_image_strength = _require_finite_float(
-        pass1_map.get("image_strength", 0.16),
+        pass1_map.get("image_strength", 0.27),
         "shot_spec.pass1.image_strength",
         minimum=0.0,
         maximum=1.0,
@@ -263,7 +346,7 @@ def _parse_shot_spec(raw: Mapping[str, Any]) -> ShotSpec:
         strictly_less=True,
     )
     pass1_steps = _require_non_bool_int(
-        pass1_map.get("steps", 9), "shot_spec.pass1.steps", minimum=1
+        pass1_map.get("steps", 10), "shot_spec.pass1.steps", minimum=1
     )
 
     raw_cel = root.get("cel_guide")
@@ -282,6 +365,7 @@ def _parse_shot_spec(raw: Mapping[str, Any]) -> ShotSpec:
     for idx, entry in enumerate(raw_actors):
         label = f"shot_spec.actors[{idx}]"
         item = _require_mapping(entry, label)
+        _reject_unknown_keys(item, _ALLOWED_ACTOR_KEYS, label)
         name = _require_non_empty_str(item.get("name"), f"{label}.name")
         folded = name.casefold()
         if folded in seen_actors:
@@ -294,6 +378,12 @@ def _parse_shot_spec(raw: Mapping[str, Any]) -> ShotSpec:
         az = _require_finite_float(raw_az, f"{label}.camera_azimuth_deg") if raw_az is not None else None
         raw_angle = item.get("angle_label")
         angle_label = _require_non_empty_str(raw_angle, f"{label}.angle_label") if raw_angle is not None else None
+        raw_pass1_angle = item.get("pass1_angle_label")
+        pass1_angle_label = (
+            _require_non_empty_str(raw_pass1_angle, f"{label}.pass1_angle_label")
+            if raw_pass1_angle is not None
+            else None
+        )
         raw_lighting = item.get("lighting")
         lighting = _optional_str(raw_lighting, f"{label}.lighting") if raw_lighting is not None else None
         raw_lora_scale = item.get("lora_scale", item.get("character_lora_scale"))
@@ -313,8 +403,10 @@ def _parse_shot_spec(raw: Mapping[str, Any]) -> ShotSpec:
             ShotActorSpec(
                 name=name,
                 angle_label=angle_label,
+                pass1_angle_label=pass1_angle_label,
                 expression=_optional_str(item.get("expression"), f"{label}.expression"),
                 action=_optional_str(item.get("action"), f"{label}.action"),
+                pass2_action=_optional_str(item.get("pass2_action"), f"{label}.pass2_action"),
                 position_phrase=_optional_str(item.get("position_phrase"), f"{label}.position_phrase"),
                 lighting=lighting,
                 hood_state=hood_state,
@@ -378,6 +470,7 @@ def _parse_shot_spec(raw: Mapping[str, Any]) -> ShotSpec:
     for idx, entry in enumerate(raw_props):
         label = f"shot_spec.props[{idx}]"
         item = _require_mapping(entry, label)
+        _reject_unknown_keys(item, _ALLOWED_PROP_KEYS, label)
         name = _require_non_empty_str(item.get("name"), f"{label}.name")
         folded = name.casefold()
         if folded in seen_props:
@@ -734,6 +827,7 @@ def compile_panel(
 
         hood_state = _resolve_hood_state(name, shot_actor, profile, continuity_actors)
         angle_label = shot_actor.angle_label or _default_angle_label(camera_azimuth_deg)
+        pass1_angle_label = shot_actor.pass1_angle_label or angle_label
         lighting = shot.scene_lighting if shot_actor.lighting is None else shot_actor.lighting
         actor_contexts.append(
             _ResolvedActorContext(
@@ -741,6 +835,7 @@ def compile_panel(
                 profile=profile,
                 camera_azimuth_deg=camera_azimuth_deg,
                 angle_label=angle_label,
+                pass1_angle_label=pass1_angle_label,
                 hood_state=hood_state,
                 lighting=lighting,
             )
@@ -752,7 +847,7 @@ def compile_panel(
         actor = ctx.spec
         p1_char = prompt_builder.compose_character_prompt(
             ctx.profile,
-            angle_label=ctx.angle_label,
+            angle_label=ctx.pass1_angle_label,
             camera_azimuth_deg=ctx.camera_azimuth_deg,
             expression=actor.expression,
             action=actor.action,
@@ -773,7 +868,7 @@ def compile_panel(
             angle_label=ctx.angle_label,
             camera_azimuth_deg=ctx.camera_azimuth_deg,
             expression=actor.expression,
-            action=actor.action,
+            action=actor.pass2_action,
             lighting=ctx.lighting,
             style_prefix=shot.style_prefix,
             hood_state=ctx.hood_state,
