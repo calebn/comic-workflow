@@ -995,7 +995,7 @@ class CompilePanelSpecTests(unittest.TestCase):
             self.assertEqual(cog["guide_blend"], 0.0)
             self.assertEqual(cog["style_scale"], 1.0)
             self.assertEqual(cog["steps"], 11)
-            self.assertEqual(cog["image_strength"], 0.37)
+            self.assertEqual(cog["image_strength"], 0.48)
             self.assertEqual(cog["dilate_px"], 3)
             self.assertEqual(cog["feather_px"], 1.5)
 
@@ -1078,6 +1078,20 @@ class CompilePanelSpecTests(unittest.TestCase):
             bad_actor_min_crop["actors"][0]["min_crop_px"] = 220
             with self.assertRaisesRegex(ValueError, "Unknown key"):
                 compile_panel_spec.compile_panel(bad_actor_min_crop, profiles, passes_path)
+
+            # pad_top_px passes through cleanly on actors[*] for tall horns/hats and rejects bad values
+            tall_head_shot = json.loads(json.dumps(shot_spec))
+            tall_head_shot["actors"][0]["pad_top_px"] = 88
+            tall_spec, _ = compile_panel_spec.compile_panel(tall_head_shot, profiles, passes_path)
+            self.assertEqual(tall_spec["actors"][0]["pad_top_px"], 88)
+            tall_head_shot["actors"][0]["pad_top_px"] = None
+            none_spec, _ = compile_panel_spec.compile_panel(tall_head_shot, profiles, passes_path)
+            self.assertIsNone(none_spec["actors"][0]["pad_top_px"])
+            for bad_pad in (-1, True, False, 12.5):
+                bad_pad_shot = json.loads(json.dumps(shot_spec))
+                bad_pad_shot["actors"][0]["pad_top_px"] = bad_pad
+                with self.assertRaises(ValueError):
+                    compile_panel_spec.compile_panel(bad_pad_shot, profiles, passes_path)
 
 
 if __name__ == "__main__":

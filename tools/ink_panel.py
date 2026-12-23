@@ -378,6 +378,7 @@ class ActorPass2Spec:
     size: int = 512
     head_fraction: float = 0.44
     pad_px: int = 36
+    pad_top_px: int | None = None
     guide_blend: float = 0.0
     dilate_px: int = 17
     feather_px: float = 8.0
@@ -885,6 +886,11 @@ def _parse_actors(
                     maximum=1.0,
                     strictly_greater=True,
                 ),
+                pad_top_px=(
+                    _require_non_bool_int(item["pad_top_px"], f"{label}.pad_top_px", minimum=0)
+                    if item.get("pad_top_px") is not None
+                    else None
+                ),
                 allow_overlap=_require_bool(
                     item.get("allow_overlap", False), f"{label}.allow_overlap"
                 ),
@@ -1051,11 +1057,19 @@ def square_head_box_from_bbox(
     full_w: int,
     full_h: int,
     pad_px: int = 36,
+    *,
+    pad_top_px: int | None = None,
 ) -> tuple[int, int, int, int]:
-    """Convert a [x0, y0, x1, y1] head bounding box into a clamped square crop box padded by pad_px."""
+    """Convert a [x0, y0, x1, y1] head bounding box into a clamped square crop box.
+
+    When `pad_top_px` is provided and exceeds `pad_px`, extra vertical headroom is added above
+    `y0` so tall crowns, horns, or hats expanded during Pass 1 are not clipped off the top edge.
+    """
     _require_non_bool_int(full_w, "full_w", minimum=1)
     _require_non_bool_int(full_h, "full_h", minimum=1)
     _require_non_bool_int(pad_px, "pad_px", minimum=0)
+    if pad_top_px is not None:
+        _require_non_bool_int(pad_top_px, "pad_top_px", minimum=0)
     if (
         isinstance(head_bbox, (str, bytes))
         or not isinstance(head_bbox, Sequence)
@@ -1078,10 +1092,13 @@ def square_head_box_from_bbox(
             f"head_bbox has no positive area inside {(full_w, full_h)}: {list(head_bbox)}"
         )
 
-    side = max(hy1 - hy0, hx1 - hx0) + pad_px * 2
+    eff_top = pad_px if pad_top_px is None else max(pad_px, pad_top_px)
+    py0 = hy0 - eff_top
+    py1 = hy1 + pad_px
+    side = max(py1 - py0, (hx1 - hx0) + pad_px * 2)
     side = max(1, min(side, full_w, full_h))
     cx = (hx0 + hx1) // 2
-    cy = (hy0 + hy1) // 2
+    cy = (py0 + py1) // 2
     left = max(0, min(full_w - side, cx - side // 2))
     top = max(0, min(full_h - side, cy - side // 2))
     return (left, top, left + side, top + side)
@@ -1094,6 +1111,8 @@ def compute_head_box(
     head_fraction: float = 0.44,
     pad_px: int = 36,
     threshold: int = 128,
+    *,
+    pad_top_px: int | None = None,
 ) -> tuple[int, int, int, int]:
     """Compute a square head crop box using strictly thresholded mask pixels (v > threshold)."""
     Image, *_ = _lazy_import_pil()
@@ -1101,6 +1120,8 @@ def compute_head_box(
     _require_non_bool_int(full_h, "full_h", minimum=1)
     _require_finite_float(head_fraction, "head_fraction", minimum=0.0, maximum=1.0, strictly_greater=True)
     _require_non_bool_int(pad_px, "pad_px", minimum=0)
+    if pad_top_px is not None:
+        _require_non_bool_int(pad_top_px, "pad_top_px", minimum=0)
     _require_non_bool_int(threshold, "threshold", minimum=0, maximum=254)
 
     if isinstance(mask_img_or_path, (str, Path)):
@@ -1126,7 +1147,9 @@ def compute_head_box(
         raise ValueError(f"Empty thresholded head band for mask (y0={y0}, head_y1={head_y1})")
 
     hx0, _, hx1, _ = hbbox
-    return square_head_box_from_bbox((hx0, y0, hx1, head_y1), full_w, full_h, pad_px=pad_px)
+    return square_head_box_from_bbox(
+        (hx0, y0, hx1, head_y1), full_w, full_h, pad_px=pad_px, pad_top_px=pad_top_px
+    )
 
 
 def compute_prop_box(
@@ -1407,6 +1430,7 @@ def _spec_to_job_payload(
                 "size": actor.size,
                 "head_fraction": actor.head_fraction,
                 "pad_px": actor.pad_px,
+                "pad_top_px": actor.pad_top_px,
                 "guide_blend": actor.guide_blend,
                 "dilate_px": actor.dilate_px,
                 "feather_px": actor.feather_px,
@@ -1509,12 +1533,19 @@ def run_mlx_worker(job_path: Path, out_result_path: Path) -> dict[str, Any]:
         actor["name"] = name
         use_3d = bool(actor.get("use_3d_head_bbox", True))
         raw_3d_bbox = actor.get("head_bbox")
+        raw_pad_top = actor.get("pad_top_px")
+        pad_top_val = (
+            _require_non_bool_int(raw_pad_top, f"actors[{idx}].pad_top_px", minimum=0)
+            if raw_pad_top is not None
+            else None
+        )
         if use_3d and raw_3d_bbox is not None:
             head_boxes[name] = square_head_box_from_bbox(
                 raw_3d_bbox,
                 full_w,
                 full_h,
                 pad_px=int(actor["pad_px"]),
+                pad_top_px=pad_top_val,
             )
         else:
             head_boxes[name] = compute_head_box(
@@ -1523,6 +1554,7 @@ def run_mlx_worker(job_path: Path, out_result_path: Path) -> dict[str, Any]:
                 full_h,
                 head_fraction=float(actor["head_fraction"]),
                 pad_px=int(actor["pad_px"]),
+                pad_top_px=pad_top_val,
             )
         allow_map[name] = bool(actor.get("allow_overlap", False))
     assert_non_overlapping_boxes(head_boxes, allow_overlap=allow_map)
