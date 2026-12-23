@@ -8,6 +8,7 @@ import json
 import math
 import os
 from pathlib import Path
+import re
 import sys
 import tempfile
 from typing import Any
@@ -49,6 +50,8 @@ MANDATORY_CRAFT_CHECKS: tuple[tuple[str, str], ...] = (
 )
 
 _VALID_HOOD_STATES = frozenset({"none", "lowered", "raised"})
+_VALID_VIEW_DIRECTIONS = frozenset({"toward camera", "profile", "away from camera"})
+DEFAULT_REAR_HEAD_AZIMUTH_DEG = 115.0
 _ALLOWED_SHOT_SPEC_KEYS = frozenset(
     {
         "panel_id",
@@ -58,6 +61,7 @@ _ALLOWED_SHOT_SPEC_KEYS = frozenset(
         "style_prefix",
         "style_lora",
         "scene_has_candle",
+        "rear_head_azimuth_deg",
         "allow_negative_phrases",
         "allow_macro_triggers",
         "allow_high_pass1_strength",
@@ -80,6 +84,9 @@ _ALLOWED_ACTOR_KEYS = frozenset(
         "lighting",
         "hood_state",
         "camera_azimuth_deg",
+        "head_azimuth_deg",
+        "head_view",
+        "force_pass2_rear_head",
         "style_scale",
         "lora_scale",
         "character_lora_scale",
@@ -133,6 +140,9 @@ class ShotActorSpec:
     lighting: str | None = None
     hood_state: HoodState | None = None
     camera_azimuth_deg: float | None = None
+    head_azimuth_deg: float | None = None
+    head_view: str | None = None
+    force_pass2_rear_head: bool = False
     style_scale: float = 0.50
     lora_scale: float | None = None
     seed: int = 42
@@ -178,6 +188,7 @@ class ShotSpec:
     style_prefix: str = prompt_builder.DEFAULT_E5_STYLE_PREFIX
     style_lora: dict[str, Any] | None = None
     scene_has_candle: bool = False
+    rear_head_azimuth_deg: float = DEFAULT_REAR_HEAD_AZIMUTH_DEG
     allow_negative_phrases: bool = False
     allow_macro_triggers: bool = False
     allow_high_pass1_strength: bool = False
@@ -214,10 +225,29 @@ class _ResolvedActorContext:
     spec: ShotActorSpec
     profile: Mapping[str, Any]
     camera_azimuth_deg: float
+    head_azimuth_deg: float | None
+    head_view: str | None
+    skip_pass2: bool
+    skip_reason: str | None
     angle_label: str
     pass1_angle_label: str
     hood_state: HoodState
     lighting: str
+
+
+@dataclass(frozen=True)
+class _ParsedPacket:
+    panel: str
+    scene_setting: str | None
+    scene_lighting: str | None
+    scene_has_candle: bool | None
+    actors_meta: dict[str, Mapping[str, Any]] | None
+    selected_traits: dict[str, Mapping[str, Any]] | None
+    visible_cast: tuple[str, ...] | None
+    contacts: dict[str, Mapping[str, Any]] | None
+    contact_references: dict[str, str] | None
+    pose_axes: dict[str, Mapping[str, Any]] | None
+    provenance: dict[str, Any]
 
 
 def _require_mapping(value: Any, label: str) -> Mapping[str, Any]:
@@ -305,8 +335,20 @@ def _validate_hood_state(raw: Any, label: str) -> HoodState:
     return raw  # type: ignore[return-value]
 
 
+def _validate_view_direction(raw: Any, label: str) -> str:
+    if not isinstance(raw, str) or raw not in _VALID_VIEW_DIRECTIONS:
+        raise ValueError(
+            f"{label} must be one of {sorted(_VALID_VIEW_DIRECTIONS)}, got {raw!r}"
+        )
+    return raw
+
+
+def _norm_deg(deg: float) -> float:
+    return ((deg + 180.0) % 360.0) - 180.0
+
+
 def _default_angle_label(camera_azimuth_deg: float) -> str:
-    norm_deg = abs(((camera_azimuth_deg + 180.0) % 360.0) - 180.0)
+    norm_deg = abs(_norm_deg(camera_azimuth_deg))
     if norm_deg <= 15.0:
         return "front view"
     if norm_deg < 70.0:
@@ -316,6 +358,196 @@ def _default_angle_label(camera_azimuth_deg: float) -> str:
     if norm_deg < 165.0:
         return "rear three-quarter view"
     return "rear view"
+
+
+def _is_rear_facing_head(
+    *,
+    head_azimuth_deg: float | None,
+    head_view: str | None,
+    camera_azimuth_deg: float,
+    rear_head_azimuth_deg: float,
+) -> tuple[bool, str | None]:
+    """Check whether the actor's head faces away from the camera, independently of body azimuth."""
+    if head_azimuth_deg is not None:
+        if abs(_norm_deg(head_azimuth_deg)) > rear_head_azimuth_deg:
+            return True, f"head_azimuth_deg ({head_azimuth_deg}) exceeds rear threshold {rear_head_azimuth_deg}"
+        return False, None
+    if head_view is not None:
+        if head_view == "away from camera":
+            return True, "head_view is 'away from camera'"
+        return False, None
+    if abs(_norm_deg(camera_azimuth_deg)) > rear_head_azimuth_deg:
+        return True, f"camera_azimuth_deg fallback ({camera_azimuth_deg}) exceeds rear threshold {rear_head_azimuth_deg}"
+    return False, None
+
+
+def _parse_packet(raw: Mapping[str, Any]) -> _ParsedPacket:
+    root = _require_mapping(raw, "packet")
+    panel = _require_non_empty_str(root.get("panel"), "packet.panel")
+
+    scene_setting = (
+        _optional_str(root.get("scene_setting"), "packet.scene_setting")
+        if root.get("scene_setting") is not None
+        else None
+    )
+    scene_lighting = (
+        _optional_str(root.get("scene_lighting"), "packet.scene_lighting")
+        if root.get("scene_lighting") is not None
+        else None
+    )
+    scene_has_candle = (
+        _require_bool(root.get("scene_has_candle"), "packet.scene_has_candle")
+        if root.get("scene_has_candle") is not None
+        else None
+    )
+
+    actors_meta: dict[str, Mapping[str, Any]] | None = None
+    if root.get("actors_meta") is not None:
+        raw_meta_map = _require_mapping(root.get("actors_meta"), "packet.actors_meta")
+        actors_meta = {}
+        for actor_key, meta_val in raw_meta_map.items():
+            clean_actor = _require_non_empty_str(actor_key, "packet.actors_meta key")
+            meta_map = _require_mapping(meta_val, f"packet.actors_meta[{clean_actor!r}]")
+            if meta_map.get("hood_state") is not None:
+                _validate_hood_state(
+                    meta_map["hood_state"],
+                    f"packet.actors_meta[{clean_actor!r}].hood_state",
+                )
+            if meta_map.get("expression") is not None:
+                _optional_str(
+                    meta_map["expression"],
+                    f"packet.actors_meta[{clean_actor!r}].expression",
+                )
+            if meta_map.get("visible_props") is not None:
+                vprops = meta_map["visible_props"]
+                if isinstance(vprops, (str, bytes)) or not isinstance(vprops, Sequence):
+                    raise ValueError(
+                        f"packet.actors_meta[{clean_actor!r}].visible_props must be a list of strings"
+                    )
+                for p_idx, p_val in enumerate(vprops):
+                    _require_non_empty_str(
+                        p_val,
+                        f"packet.actors_meta[{clean_actor!r}].visible_props[{p_idx}]",
+                    )
+            actors_meta[clean_actor] = meta_map
+
+    selected_traits: dict[str, Mapping[str, Any]] | None = None
+    if root.get("selected_traits") is not None:
+        raw_sel = _require_mapping(root.get("selected_traits"), "packet.selected_traits")
+        selected_traits = {}
+        for actor_key, traits_val in raw_sel.items():
+            clean_actor = _require_non_empty_str(actor_key, "packet.selected_traits key")
+            selected_traits[clean_actor] = _require_mapping(
+                traits_val, f"packet.selected_traits[{clean_actor!r}]"
+            )
+
+    visible_cast: tuple[str, ...] | None = None
+    if actors_meta is not None or selected_traits is not None:
+        cast_order: list[str] = []
+        seen_cast: set[str] = set()
+        for source in (actors_meta, selected_traits):
+            if source is not None:
+                for actor_name in source.keys():
+                    if actor_name not in seen_cast:
+                        seen_cast.add(actor_name)
+                        cast_order.append(actor_name)
+        visible_cast = tuple(cast_order)
+
+    contacts: dict[str, Mapping[str, Any]] | None = None
+    if root.get("contacts") is not None:
+        raw_contacts = _require_mapping(root.get("contacts"), "packet.contacts")
+        contacts = {}
+        for key, val in raw_contacts.items():
+            clean_key = _require_non_empty_str(key, "packet.contacts key")
+            contacts[clean_key] = _require_mapping(val, f"packet.contacts[{clean_key!r}]")
+
+    contact_references: dict[str, str] | None = None
+    if root.get("contact_references") is not None:
+        raw_refs = _require_mapping(root.get("contact_references"), "packet.contact_references")
+        contact_references = {
+            _require_non_empty_str(k, "packet.contact_references key"): _require_non_empty_str(
+                v, f"packet.contact_references[{k!r}]"
+            )
+            for k, v in raw_refs.items()
+        }
+
+    pose_axes: dict[str, Mapping[str, Any]] | None = None
+    if root.get("pose_axes") is not None:
+        raw_axes = _require_mapping(root.get("pose_axes"), "packet.pose_axes")
+        pose_axes = {}
+        for actor_key, axis_val in raw_axes.items():
+            clean_actor = _require_non_empty_str(actor_key, "packet.pose_axes key")
+            actor_axes = _require_mapping(axis_val, f"packet.pose_axes[{clean_actor!r}]")
+            if actor_axes.get("Head") is not None:
+                head_axis = _require_mapping(
+                    actor_axes["Head"], f"packet.pose_axes[{clean_actor!r}].Head"
+                )
+                if head_axis.get("view") is not None:
+                    _validate_view_direction(
+                        head_axis["view"],
+                        f"packet.pose_axes[{clean_actor!r}].Head.view",
+                    )
+            pose_axes[clean_actor] = actor_axes
+
+    evidence_sha256: dict[str, str] | None = None
+    if root.get("evidence_sha256") is not None:
+        raw_ev = _require_mapping(root.get("evidence_sha256"), "packet.evidence_sha256")
+        evidence_sha256 = {
+            _require_non_empty_str(k, "packet.evidence_sha256 key"): _require_non_empty_str(
+                v, f"packet.evidence_sha256[{k!r}]"
+            )
+            for k, v in raw_ev.items()
+        }
+
+    provenance: dict[str, Any] = {
+        "panel": panel,
+        "prompt_sha256": (
+            _optional_str(root.get("prompt_sha256"), "packet.prompt_sha256")
+            if root.get("prompt_sha256") is not None
+            else None
+        ),
+        "evidence_sha256": evidence_sha256,
+        "lit_guide": (
+            _optional_str(root.get("lit_guide"), "packet.lit_guide")
+            if root.get("lit_guide") is not None
+            else None
+        ),
+        "camera_reference": (
+            _optional_str(root.get("camera_reference"), "packet.camera_reference")
+            if root.get("camera_reference") is not None
+            else None
+        ),
+        "pose_brief": (
+            _optional_str(root.get("pose_brief"), "packet.pose_brief")
+            if root.get("pose_brief") is not None
+            else None
+        ),
+        "contacts": (
+            {k: dict(v) for k, v in contacts.items()} if contacts is not None else None
+        ),
+        "contact_references": (
+            dict(contact_references) if contact_references is not None else None
+        ),
+        "take": (
+            _optional_str(root.get("take"), "packet.take")
+            if root.get("take") is not None
+            else None
+        ),
+    }
+
+    return _ParsedPacket(
+        panel=panel,
+        scene_setting=scene_setting,
+        scene_lighting=scene_lighting,
+        scene_has_candle=scene_has_candle,
+        actors_meta=actors_meta,
+        selected_traits=selected_traits,
+        visible_cast=visible_cast,
+        contacts=contacts,
+        contact_references=contact_references,
+        pose_axes=pose_axes,
+        provenance=provenance,
+    )
 
 
 def _parse_style_lora(raw: Any, label: str = "style_lora") -> dict[str, Any] | None:
@@ -332,17 +564,43 @@ def _parse_style_lora(raw: Any, label: str = "style_lora") -> dict[str, Any] | N
     return {"path": path, "scale": scale}
 
 
-def _parse_shot_spec(raw: Mapping[str, Any]) -> ShotSpec:
+def _parse_shot_spec(
+    raw: Mapping[str, Any],
+    *,
+    packet: _ParsedPacket | None = None,
+) -> ShotSpec:
     root = _require_mapping(raw, "shot_spec")
     _reject_unknown_keys(root, _ALLOWED_SHOT_SPEC_KEYS, "shot_spec")
-    panel_id = _require_non_empty_str(root.get("panel_id"), "shot_spec.panel_id")
-    scene_setting = _optional_str(
-        root.get("scene_setting", root.get("setting")), "shot_spec.scene_setting", default=""
-    )
-    if "scene_lighting" in root:
+
+    raw_panel_id = root.get("panel_id")
+    if raw_panel_id is not None:
+        panel_id = _require_non_empty_str(raw_panel_id, "shot_spec.panel_id")
+        if packet is not None and panel_id != packet.panel:
+            raise ValueError(
+                f"shot_spec.panel_id ({panel_id!r}) does not match packet.panel ({packet.panel!r})"
+            )
+    elif packet is not None:
+        panel_id = packet.panel
+    else:
+        panel_id = _require_non_empty_str(raw_panel_id, "shot_spec.panel_id")
+
+    if root.get("scene_setting") is not None:
+        scene_setting = _optional_str(root.get("scene_setting"), "shot_spec.scene_setting", default="")
+    elif root.get("setting") is not None:
+        scene_setting = _optional_str(root.get("setting"), "shot_spec.setting", default="")
+    elif packet is not None and packet.scene_setting is not None:
+        scene_setting = packet.scene_setting
+    else:
+        scene_setting = ""
+
+    if "scene_lighting" in root and root.get("scene_lighting") is not None:
         scene_lighting = _optional_str(
             root.get("scene_lighting"), "shot_spec.scene_lighting", default=""
         )
+    elif packet is not None and packet.scene_lighting is not None:
+        scene_lighting = packet.scene_lighting
+    elif "scene_lighting" in root:
+        scene_lighting = ""
     else:
         scene_lighting = prompt_builder.DEFAULT_LIGHTING
 
@@ -352,8 +610,22 @@ def _parse_shot_spec(raw: Mapping[str, Any]) -> ShotSpec:
         style_prefix = _optional_str(root.get("style_prefix"), "shot_spec.style_prefix", default="")
 
     style_lora = _parse_style_lora(root.get("style_lora"), "shot_spec.style_lora")
-    scene_has_candle = _require_bool(
-        root.get("scene_has_candle", False), "shot_spec.scene_has_candle"
+    if "scene_has_candle" in root and root.get("scene_has_candle") is not None:
+        scene_has_candle = _require_bool(
+            root.get("scene_has_candle"), "shot_spec.scene_has_candle"
+        )
+    elif packet is not None and packet.scene_has_candle is not None:
+        scene_has_candle = packet.scene_has_candle
+    else:
+        scene_has_candle = False
+
+    raw_rear_head = root.get("rear_head_azimuth_deg")
+    rear_head_azimuth_deg = _require_finite_float(
+        DEFAULT_REAR_HEAD_AZIMUTH_DEG if raw_rear_head is None else raw_rear_head,
+        "shot_spec.rear_head_azimuth_deg",
+        minimum=0.0,
+        maximum=180.0,
+        strictly_greater=True,
     )
     allow_negative_phrases = _require_bool(
         root.get("allow_negative_phrases", False), "shot_spec.allow_negative_phrases"
@@ -402,8 +674,26 @@ def _parse_shot_spec(raw: Mapping[str, Any]) -> ShotSpec:
         raw_actors = []
     if isinstance(raw_actors, (str, bytes)) or not isinstance(raw_actors, Sequence):
         raise ValueError("shot_spec.actors must be a list of actor specifications")
+
+    if packet is not None and packet.visible_cast is not None:
+        visible_cast_set = set(packet.visible_cast)
+        if len(raw_actors) == 0:
+            raw_actors = [{"name": actor_name} for actor_name in packet.visible_cast]
+        else:
+            for idx, entry in enumerate(raw_actors):
+                item = _require_mapping(entry, f"shot_spec.actors[{idx}]")
+                actor_name = _require_non_empty_str(
+                    item.get("name"), f"shot_spec.actors[{idx}].name"
+                )
+                if actor_name not in visible_cast_set:
+                    raise ValueError(
+                        f"Actor {actor_name!r} in shot_spec.actors is not in packet visible cast "
+                        f"({list(packet.visible_cast)})"
+                    )
+
     actors: list[ShotActorSpec] = []
     seen_actors: set[str] = set()
+    packet_actors_meta = packet.actors_meta if packet is not None and packet.actors_meta is not None else {}
     for idx, entry in enumerate(raw_actors):
         label = f"shot_spec.actors[{idx}]"
         item = _require_mapping(entry, label)
@@ -414,10 +704,47 @@ def _parse_shot_spec(raw: Mapping[str, Any]) -> ShotSpec:
             raise ValueError(f"Duplicate actor in shot_spec.actors: {name!r}")
         seen_actors.add(folded)
 
+        actor_packet_meta = packet_actors_meta.get(name, {})
+
         raw_hood = item.get("hood_state")
-        hood_state = _validate_hood_state(raw_hood, f"{label}.hood_state") if raw_hood is not None else None
+        if raw_hood is not None:
+            hood_state = _validate_hood_state(raw_hood, f"{label}.hood_state")
+        elif actor_packet_meta.get("hood_state") is not None:
+            hood_state = _validate_hood_state(
+                actor_packet_meta["hood_state"],
+                f"packet.actors_meta[{name!r}].hood_state",
+            )
+        else:
+            hood_state = None
+
+        if "expression" in item and item.get("expression") is not None:
+            expression = _optional_str(item.get("expression"), f"{label}.expression")
+        elif actor_packet_meta.get("expression") is not None:
+            expression = _optional_str(
+                actor_packet_meta.get("expression"),
+                f"packet.actors_meta[{name!r}].expression",
+            )
+        else:
+            expression = ""
+
         raw_az = item.get("camera_azimuth_deg")
         az = _require_finite_float(raw_az, f"{label}.camera_azimuth_deg") if raw_az is not None else None
+        raw_head_az = item.get("head_azimuth_deg")
+        head_az = (
+            _require_finite_float(raw_head_az, f"{label}.head_azimuth_deg")
+            if raw_head_az is not None
+            else None
+        )
+        raw_head_view = item.get("head_view")
+        head_view = (
+            _validate_view_direction(raw_head_view, f"{label}.head_view")
+            if raw_head_view is not None
+            else None
+        )
+        force_pass2_rear_head = _require_bool(
+            item.get("force_pass2_rear_head", False),
+            f"{label}.force_pass2_rear_head",
+        )
         raw_angle = item.get("angle_label")
         angle_label = _require_non_empty_str(raw_angle, f"{label}.angle_label") if raw_angle is not None else None
         raw_pass1_angle = item.get("pass1_angle_label")
@@ -446,13 +773,16 @@ def _parse_shot_spec(raw: Mapping[str, Any]) -> ShotSpec:
                 name=name,
                 angle_label=angle_label,
                 pass1_angle_label=pass1_angle_label,
-                expression=_optional_str(item.get("expression"), f"{label}.expression"),
+                expression=expression,
                 action=_optional_str(item.get("action"), f"{label}.action"),
                 pass2_action=_optional_str(item.get("pass2_action"), f"{label}.pass2_action"),
                 position_phrase=_optional_str(item.get("position_phrase"), f"{label}.position_phrase"),
                 lighting=lighting,
                 hood_state=hood_state,
                 camera_azimuth_deg=az,
+                head_azimuth_deg=head_az,
+                head_view=head_view,
+                force_pass2_rear_head=force_pass2_rear_head,
                 style_scale=_require_finite_float(
                     item.get("style_scale", 0.50), f"{label}.style_scale", minimum=0.0
                 ),
@@ -631,6 +961,7 @@ def _parse_shot_spec(raw: Mapping[str, Any]) -> ShotSpec:
         style_prefix=style_prefix,
         style_lora=style_lora,
         scene_has_candle=scene_has_candle,
+        rear_head_azimuth_deg=rear_head_azimuth_deg,
         allow_negative_phrases=allow_negative_phrases,
         allow_macro_triggers=allow_macro_triggers,
         allow_high_pass1_strength=allow_high_pass1_strength,
@@ -690,16 +1021,27 @@ def _build_invariants(
     actor_contexts: Sequence[_ResolvedActorContext],
     prop_entries: Sequence[dict[str, Any]],
     identity_actors: Mapping[str, Any] | None,
+    packet: _ParsedPacket | None = None,
 ) -> dict[str, Any]:
     rig_states: dict[str, dict[str, Any]] = {}
     checks: list[InvariantCheck] = []
 
     for ctx in actor_contexts:
         actor = ctx.spec.name
-        rig_states[actor] = {
+        rig_state: dict[str, Any] = {
             "hood_up": ctx.hood_state == "raised",
             "hood_state": ctx.hood_state,
         }
+        if ctx.skip_pass2:
+            rig_state["pass2_skipped_rear_head"] = True
+            rig_state["head_azimuth_deg"] = ctx.head_azimuth_deg
+            rig_state["head_view"] = ctx.head_view
+        else:
+            if ctx.head_azimuth_deg is not None:
+                rig_state["head_azimuth_deg"] = ctx.head_azimuth_deg
+            if ctx.head_view is not None:
+                rig_state["head_view"] = ctx.head_view
+        rig_states[actor] = rig_state
 
         raw_props = ctx.profile.get("asymmetric_props")
         if raw_props is not None:
@@ -779,7 +1121,100 @@ def _build_invariants(
             )
         )
 
-    if identity_actors is not None:
+    if packet is not None and packet.selected_traits is not None:
+        for ctx in actor_contexts:
+            actor = ctx.spec.name
+            actor_selected = packet.selected_traits.get(actor)
+            if actor_selected is None:
+                continue
+            cat_traits: Mapping[str, Any] = {}
+            if identity_actors is not None and actor in identity_actors:
+                cat_record = _require_mapping(
+                    identity_actors[actor], f"identity_catalog[{actor!r}]"
+                )
+                if cat_record.get("traits") is not None:
+                    cat_traits = _require_mapping(
+                        cat_record["traits"], f"identity_catalog[{actor!r}].traits"
+                    )
+            for trait_name, sel_rule in actor_selected.items():
+                clean_trait = _require_non_empty_str(
+                    trait_name, f"packet.selected_traits[{actor!r}] key"
+                )
+                cat_rule = cat_traits.get(clean_trait)
+                if isinstance(sel_rule, Mapping):
+                    expected = sel_rule.get("value")
+                    if expected is None and isinstance(cat_rule, Mapping):
+                        expected = cat_rule.get("value")
+                    elif expected is None and isinstance(cat_rule, str):
+                        expected = cat_rule
+                    if expected is None:
+                        raise ValueError(
+                            f"packet.selected_traits[{actor!r}][{clean_trait!r}].value is required"
+                        )
+                    sel_guide = (
+                        _optional_str(
+                            sel_rule.get("guide"),
+                            f"packet.selected_traits[{actor!r}][{clean_trait!r}].guide",
+                        )
+                        if sel_rule.get("guide") is not None
+                        else ""
+                    )
+                    cat_guide = (
+                        _optional_str(
+                            cat_rule.get("guide"),
+                            f"identity_catalog[{actor!r}].traits[{clean_trait!r}].guide",
+                        )
+                        if isinstance(cat_rule, Mapping) and cat_rule.get("guide") is not None
+                        else ""
+                    )
+                    guide = sel_guide or cat_guide
+                    sel_critical = (
+                        _require_bool(
+                            sel_rule["critical"],
+                            f"packet.selected_traits[{actor!r}][{clean_trait!r}].critical",
+                        )
+                        if sel_rule.get("critical") is not None
+                        else True
+                    )
+                else:
+                    expected = _require_non_empty_str(
+                        sel_rule, f"packet.selected_traits[{actor!r}][{clean_trait!r}]"
+                    )
+                    guide = (
+                        _optional_str(
+                            cat_rule.get("guide"),
+                            f"identity_catalog[{actor!r}].traits[{clean_trait!r}].guide",
+                        )
+                        if isinstance(cat_rule, Mapping) and cat_rule.get("guide") is not None
+                        else ""
+                    )
+                    sel_critical = True
+
+                cat_critical = (
+                    _require_bool(
+                        cat_rule["critical"],
+                        f"identity_catalog[{actor!r}].traits[{clean_trait!r}].critical",
+                    )
+                    if isinstance(cat_rule, Mapping) and cat_rule.get("critical") is not None
+                    else True
+                )
+                critical = sel_critical and cat_critical
+                description = (
+                    f"{actor} {clean_trait}: {expected} ({guide})"
+                    if guide
+                    else f"{actor} {clean_trait}: {expected}"
+                )
+                checks.append(
+                    InvariantCheck(
+                        id=f"identity_trait:{actor}:{clean_trait}",
+                        category="identity_trait",
+                        actor=actor,
+                        expected=expected,
+                        description=description,
+                        critical=critical,
+                    )
+                )
+    elif identity_actors is not None:
         for ctx in actor_contexts:
             actor = ctx.spec.name
             raw_record = identity_actors.get(actor)
@@ -830,6 +1265,46 @@ def _build_invariants(
                     )
                 )
 
+    if packet is not None and packet.contacts is not None:
+        for contact_key, item in packet.contacts.items():
+            holder = (
+                _optional_str(item.get("holder"), f"packet.contacts[{contact_key!r}].holder")
+                if item.get("holder") is not None
+                else None
+            ) or None
+            status = (
+                _optional_str(item.get("status"), f"packet.contacts[{contact_key!r}].status")
+                if item.get("status") is not None
+                else "natural"
+            ) or "natural"
+            contact_text = (
+                _optional_str(item.get("contact"), f"packet.contacts[{contact_key!r}].contact")
+                if item.get("contact") is not None
+                else ""
+            )
+            clearance_text = (
+                _optional_str(item.get("clearance"), f"packet.contacts[{contact_key!r}].clearance")
+                if item.get("clearance") is not None
+                else ""
+            )
+            occlusion_text = (
+                _optional_str(item.get("occlusion"), f"packet.contacts[{contact_key!r}].occlusion")
+                if item.get("occlusion") is not None
+                else ""
+            )
+            desc_parts = [part for part in (contact_text, clearance_text, occlusion_text) if part]
+            description = "; ".join(desc_parts) if desc_parts else f"Contact {contact_key}: {status}"
+            checks.append(
+                InvariantCheck(
+                    id=f"contact:{contact_key}",
+                    category="contact",
+                    actor=holder,
+                    expected=status,
+                    description=description,
+                    critical=True,
+                )
+            )
+
     for prop_spec, prop_entry in zip(shot.props, prop_entries):
         checks.append(
             InvariantCheck(
@@ -857,9 +1332,11 @@ def compile_panel(
     *,
     continuity_state: Mapping[str, Any] | None = None,
     identity_catalog: Mapping[str, Any] | None = None,
+    packet: Mapping[str, Any] | None = None,
 ) -> tuple[dict[str, Any], dict[str, Any]]:
-    """Compile shot + profiles + optional continuity + passes.json into (ink_spec_dict, invariants_dict)."""
-    shot = _parse_shot_spec(shot_spec)
+    """Compile shot + profiles + optional continuity/identity/packet + passes.json into (ink_spec_dict, invariants_dict)."""
+    parsed_packet = _parse_packet(packet) if packet is not None else None
+    shot = _parse_shot_spec(shot_spec, packet=parsed_packet)
     profiles = _lookup_catalog_section(profiles_catalog, ("profiles", "actors"), "profiles_catalog")
 
     manifest_path = Path(passes_manifest_path).expanduser().resolve()
@@ -904,6 +1381,7 @@ def compile_panel(
     )
 
     actor_contexts: list[_ResolvedActorContext] = []
+    packet_pose_axes = parsed_packet.pose_axes if parsed_packet is not None and parsed_packet.pose_axes is not None else {}
     for shot_actor in shot.actors:
         name = shot_actor.name
         if name not in passes_masks:
@@ -916,12 +1394,24 @@ def compile_panel(
 
         passes_meta_raw = passes_actors.get(name)
         passes_az: float | None = None
+        passes_head_az: float | None = None
+        passes_head_view: str | None = None
         if passes_meta_raw is not None:
             passes_meta = _require_mapping(passes_meta_raw, f"passes.actors[{name!r}]")
             if passes_meta.get("camera_azimuth_deg") is not None:
                 passes_az = _require_finite_float(
                     passes_meta["camera_azimuth_deg"],
                     f"passes.actors[{name!r}].camera_azimuth_deg",
+                )
+            if passes_meta.get("head_azimuth_deg") is not None:
+                passes_head_az = _require_finite_float(
+                    passes_meta["head_azimuth_deg"],
+                    f"passes.actors[{name!r}].head_azimuth_deg",
+                )
+            if passes_meta.get("head_view") is not None:
+                passes_head_view = _validate_view_direction(
+                    passes_meta["head_view"],
+                    f"passes.actors[{name!r}].head_view",
                 )
         if passes_az is not None:
             camera_azimuth_deg = passes_az
@@ -932,15 +1422,56 @@ def compile_panel(
                 f"Missing camera_azimuth_deg for actor {name!r} in {manifest_path} and shot_spec"
             )
 
+        packet_head_view: str | None = None
+        if name in packet_pose_axes and isinstance(packet_pose_axes[name].get("Head"), Mapping):
+            raw_pkt_view = packet_pose_axes[name]["Head"].get("view")
+            if raw_pkt_view is not None:
+                packet_head_view = _validate_view_direction(
+                    raw_pkt_view,
+                    f"packet.pose_axes[{name!r}].Head.view",
+                )
+
+        head_azimuth_deg = (
+            shot_actor.head_azimuth_deg
+            if shot_actor.head_azimuth_deg is not None
+            else passes_head_az
+        )
+        head_view = (
+            shot_actor.head_view
+            if shot_actor.head_view is not None
+            else (passes_head_view if passes_head_view is not None else packet_head_view)
+        )
+        is_rear, rear_reason = _is_rear_facing_head(
+            head_azimuth_deg=head_azimuth_deg,
+            head_view=head_view,
+            camera_azimuth_deg=camera_azimuth_deg,
+            rear_head_azimuth_deg=shot.rear_head_azimuth_deg,
+        )
+        skip_pass2 = is_rear and not shot_actor.force_pass2_rear_head
+        skip_reason = rear_reason if skip_pass2 else None
+
         hood_state = _resolve_hood_state(name, shot_actor, profile, continuity_actors)
-        angle_label = shot_actor.angle_label or _default_angle_label(camera_azimuth_deg)
-        pass1_angle_label = shot_actor.pass1_angle_label or angle_label
+        body_angle_label = _default_angle_label(camera_azimuth_deg)
+        if head_azimuth_deg is not None:
+            head_angle_label = _default_angle_label(head_azimuth_deg)
+        elif head_view == "profile":
+            head_angle_label = "side profile"
+        elif head_view == "toward camera":
+            head_angle_label = "front view"
+        else:
+            head_angle_label = body_angle_label
+        angle_label = shot_actor.angle_label or head_angle_label
+        pass1_angle_label = shot_actor.pass1_angle_label or shot_actor.angle_label or body_angle_label
         lighting = shot.scene_lighting if shot_actor.lighting is None else shot_actor.lighting
         actor_contexts.append(
             _ResolvedActorContext(
                 spec=shot_actor,
                 profile=profile,
                 camera_azimuth_deg=camera_azimuth_deg,
+                head_azimuth_deg=head_azimuth_deg,
+                head_view=head_view,
+                skip_pass2=skip_pass2,
+                skip_reason=skip_reason,
                 angle_label=angle_label,
                 pass1_angle_label=pass1_angle_label,
                 hood_state=hood_state,
@@ -950,6 +1481,7 @@ def compile_panel(
 
     pass1_actor_clauses: list[str] = []
     actor_entries: list[dict[str, Any]] = []
+    skipped_rear_head_actors: list[dict[str, Any]] = []
     for ctx in actor_contexts:
         actor = ctx.spec
         p1_char = prompt_builder.compose_character_prompt(
@@ -969,6 +1501,18 @@ def compile_panel(
             pass1_actor_clauses.append(f"{actor.position_phrase}, {p1_char}")
         else:
             pass1_actor_clauses.append(p1_char)
+
+        if ctx.skip_pass2:
+            skipped_rear_head_actors.append(
+                {
+                    "name": actor.name,
+                    "reason": ctx.skip_reason,
+                    "head_azimuth_deg": ctx.head_azimuth_deg,
+                    "head_view": ctx.head_view,
+                    "camera_azimuth_deg": ctx.camera_azimuth_deg,
+                }
+            )
+            continue
 
         pass2_prompt = prompt_builder.compose_character_prompt(
             ctx.profile,
@@ -1123,10 +1667,44 @@ def compile_panel(
             }
         )
 
+    if identity_actors is not None:
+        visible_actor_names = {ctx.spec.name for ctx in actor_contexts}
+        off_camera = sorted(set(identity_actors.keys()) - visible_actor_names)
+        if off_camera:
+            compiled_prompts: list[tuple[str, str]] = [("pass1.prompt", pass1_prompt)]
+            for actor_entry in actor_entries:
+                compiled_prompts.append(
+                    (f"actors[{actor_entry['name']!r}].prompt", actor_entry["prompt"])
+                )
+            for prop_entry in prop_entries:
+                compiled_prompts.append(
+                    (f"props[{prop_entry['name']!r}].prompt", prop_entry["prompt"])
+                )
+            for off_name in off_camera:
+                clean_off = off_name.strip()
+                if not clean_off:
+                    continue
+                off_pattern = re.compile(rf"\b{re.escape(clean_off)}\b", re.IGNORECASE)
+                for prompt_label, prompt_text in compiled_prompts:
+                    if off_pattern.search(prompt_text) is not None:
+                        raise ValueError(
+                            f"{prompt_label} mentions off-camera character {off_name!r} "
+                            f"(visible cast: {sorted(visible_actor_names)})"
+                        )
+
+    resolved_style_lora = (
+        shot.style_lora
+        if shot.style_lora is not None
+        else _parse_style_lora(
+            profiles_catalog.get("style_lora"),
+            "profiles_catalog.style_lora",
+        )
+    )
+
     ink_spec_dict: dict[str, Any] = {
         "schema_version": 1,
         "passes_manifest": str(manifest_path),
-        "style_lora": shot.style_lora,
+        "style_lora": resolved_style_lora,
         "cel_guide": dict(shot.cel_guide),
         "allow_negative_phrases": shot.allow_negative_phrases,
         "pass1": {
@@ -1137,8 +1715,12 @@ def compile_panel(
         },
         "actors": actor_entries,
     }
+    if skipped_rear_head_actors:
+        ink_spec_dict["skipped_rear_head_actors"] = skipped_rear_head_actors
     if prop_entries:
         ink_spec_dict["props"] = prop_entries
+    if parsed_packet is not None:
+        ink_spec_dict["packet_provenance"] = json.loads(json.dumps(parsed_packet.provenance))
 
     validated = ink_panel.validate_panel_spec(ink_spec_dict, base_dir=manifest_path.parent)
     if validated.passes_manifest is not None:
@@ -1161,7 +1743,10 @@ def compile_panel(
         actor_contexts=actor_contexts,
         prop_entries=prop_entries,
         identity_actors=identity_actors,
+        packet=parsed_packet,
     )
+    if parsed_packet is not None:
+        invariants_dict["packet_provenance"] = json.loads(json.dumps(parsed_packet.provenance))
     return ink_spec_dict, invariants_dict
 
 
@@ -1204,6 +1789,14 @@ def _normalize_cli_paths(
                 )
 
     if isinstance(profiles_copy, dict):
+        if isinstance(profiles_copy.get("style_lora"), dict) and isinstance(
+            profiles_copy["style_lora"].get("path"), str
+        ):
+            profiles_copy["style_lora"]["path"] = _resolve_relative_path(
+                profiles_copy["style_lora"]["path"],
+                primary_dir=profiles_dir,
+                fallback_dir=passes_dir,
+            )
         _resolve_profile_loras(profiles_copy)
         for wrapper in ("profiles", "actors"):
             if isinstance(profiles_copy.get(wrapper), dict):
@@ -1255,6 +1848,7 @@ def cli(argv: list[str] | None = None) -> int:
     parser.add_argument("--out-invariants", required=True, type=Path, help="Output invariants.json path")
     parser.add_argument("--continuity", type=Path, default=None, help="Optional continuity state JSON")
     parser.add_argument("--identity", type=Path, default=None, help="Optional Identity.json catalog")
+    parser.add_argument("--packet", type=Path, default=None, help="Optional shot packet JSON")
     args = parser.parse_args(argv)
 
     shot_path = args.shot.expanduser().resolve()
@@ -1280,6 +1874,11 @@ def cli(argv: list[str] | None = None) -> int:
         if args.identity is not None
         else None
     )
+    packet_raw = (
+        _load_json_object(args.packet, "packet")
+        if args.packet is not None
+        else None
+    )
 
     ink_spec_dict, invariants_dict = compile_panel(
         shot_norm,
@@ -1287,6 +1886,7 @@ def cli(argv: list[str] | None = None) -> int:
         passes_path,
         continuity_state=continuity_raw,
         identity_catalog=identity_raw,
+        packet=packet_raw,
     )
 
     out_spec_path = args.out_spec.expanduser().resolve()
