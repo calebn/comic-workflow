@@ -1093,6 +1093,433 @@ class CompilePanelSpecTests(unittest.TestCase):
                 with self.assertRaises(ValueError):
                     compile_panel_spec.compile_panel(bad_pad_shot, profiles, passes_path)
 
+    def test_packet_ingestion_visible_traits_off_camera_and_provenance(self):
+        with TemporaryDirectory() as tmp:
+            root = Path(tmp)
+            passes_path = _write_passes_fixture(
+                root / "passes",
+                actors={
+                    "HeroA": {"camera_azimuth_deg": 20.0, "head_bbox": [20, 20, 80, 80]},
+                    "HeroB": {"camera_azimuth_deg": -25.0, "head_bbox": [160, 20, 220, 80]},
+                },
+                prop_masks={"BrassKey": "mask_prop_BrassKey.png"},
+                prop_bboxes={"BrassKey": [100, 100, 130, 130]},
+            )
+            style_lora = root / "style.safetensors"
+            lora_a = root / "hero_a.safetensors"
+            lora_b = root / "hero_b.safetensors"
+            for p in (style_lora, lora_a, lora_b):
+                p.write_bytes(b"weights")
+
+            profiles = {
+                "HeroA": {
+                    "trigger": "heroa_tok",
+                    "lora_path": str(lora_a),
+                    "appearance": "tall traveler in wool cloak",
+                    "wardrobe": "cobalt wool cloak",
+                },
+                "HeroB": {
+                    "trigger": "herob_tok",
+                    "lora_path": str(lora_b),
+                    "appearance": "short artisan in leather apron",
+                    "wardrobe": "brown leather apron",
+                },
+            }
+            identity_catalog = {
+                "HeroA": {
+                    "traits": {
+                        "jaw_scar": {"value": "crescent jaw scar", "guide": "Left jaw"},
+                        "back_mark": {"value": "hidden shoulder brand", "critical": True},
+                        "cuff_stitch": {"value": "silver cuff stitch", "critical": False},
+                    }
+                },
+                "HeroB": {
+                    "traits": {
+                        "goggles": {"value": "brass goggles", "guide": "On forehead"},
+                        "boot_buckle": {"value": "iron boot buckle", "critical": True},
+                    }
+                },
+                "Ash": {
+                    "traits": {
+                        "eyepatch": {"value": "leather eyepatch", "critical": True},
+                    }
+                },
+            }
+            packet = {
+                "panel": "S05-012",
+                "scene_setting": "mossy stone archway at dusk",
+                "scene_lighting": "cool twilight rim light",
+                "scene_has_candle": False,
+                "actors_meta": {
+                    "HeroA": {
+                        "hood_state": "lowered",
+                        "expression": "watchful stare",
+                        "visible_props": ["BrassKey"],
+                    },
+                    "HeroB": {
+                        "hood_state": "none",
+                        "expression": "focused brow",
+                    },
+                },
+                "selected_traits": {
+                    "HeroA": {
+                        "jaw_scar": {"value": "crescent jaw scar", "guide": "Left jaw"},
+                        "cuff_stitch": {"value": "silver cuff stitch"},
+                        "packet_only_badge": {
+                            "value": "bronze guild pin",
+                            "guide": "On collar",
+                            "critical": False,
+                        },
+                    },
+                    "HeroB": {},
+                },
+                "contacts": {
+                    "key_grip": {
+                        "holder": "HeroA",
+                        "status": "secure",
+                        "view": "front",
+                        "contact": "HeroA right hand holds BrassKey ring",
+                        "clearance": "fingers clear of cloak hem",
+                    },
+                    "hidden_sheath": {
+                        "holder": "HeroB",
+                        "status": "hidden",
+                        "occlusion": "sheath stays obscured behind HeroB cloak fold",
+                    },
+                },
+                "contact_references": {"key_grip": "refs/key_grip.png"},
+                "lit_guide": "guides/S05-012_lit.png",
+                "camera_reference": "refs/S05-012_cam.png",
+                "pose_brief": "briefs/S05-012_pose.md",
+                "evidence_sha256": {"pose_brief": "abc123"},
+                "prompt_sha256": "def456",
+                "take": "take_02",
+                "direction": {"beat": "handoff"},
+            }
+
+            # 1. Synthesize panel_id, scene defaults, actors order, hood_state & expression from packet
+            minimal_shot = {
+                "style_lora": {"path": str(style_lora), "scale": 1.0},
+            }
+            ink_spec, invariants = compile_panel_spec.compile_panel(
+                minimal_shot,
+                profiles,
+                passes_path,
+                identity_catalog=identity_catalog,
+                packet=packet,
+            )
+            validated = ink_panel.validate_panel_spec(ink_spec, base_dir=passes_path.parent)
+            self.assertEqual([a.name for a in validated.actors], ["HeroA", "HeroB"])
+            self.assertEqual(invariants["panel_id"], "S05-012")
+            self.assertIn("mossy stone archway at dusk", ink_spec["pass1"]["prompt"])
+            self.assertIn("cool twilight rim light", ink_spec["pass1"]["prompt"])
+            self.assertIn("watchful stare", ink_spec["actors"][0]["prompt"])
+            self.assertIn("lowered hood folded behind the neck", ink_spec["actors"][0]["prompt"])
+            self.assertIn("focused brow", ink_spec["actors"][1]["prompt"])
+
+            # Visible-trait scoping: ONLY selected_traits emitted (never unselected back_mark/goggles/boot_buckle)
+            check_map = {c["id"]: c for c in invariants["checks"]}
+            self.assertIn("identity_trait:HeroA:jaw_scar", check_map)
+            self.assertIn("identity_trait:HeroA:cuff_stitch", check_map)
+            self.assertIn("identity_trait:HeroA:packet_only_badge", check_map)
+            self.assertNotIn("identity_trait:HeroA:back_mark", check_map)
+            self.assertNotIn("identity_trait:HeroB:goggles", check_map)
+            self.assertNotIn("identity_trait:HeroB:boot_buckle", check_map)
+            self.assertNotIn("identity_trait:Ash:eyepatch", check_map)
+            self.assertTrue(check_map["identity_trait:HeroA:jaw_scar"]["critical"])
+            # Inherits critical=False from identity_catalog and from selected_traits
+            self.assertFalse(check_map["identity_trait:HeroA:cuff_stitch"]["critical"])
+            self.assertFalse(check_map["identity_trait:HeroA:packet_only_badge"]["critical"])
+
+            # Contact invariant & provenance on both outputs
+            self.assertIn("contact:key_grip", check_map)
+            self.assertEqual(check_map["contact:key_grip"]["category"], "contact")
+            self.assertEqual(check_map["contact:key_grip"]["actor"], "HeroA")
+            self.assertEqual(check_map["contact:key_grip"]["expected"], "secure")
+            self.assertTrue(check_map["contact:key_grip"]["critical"])
+            self.assertIn("HeroA right hand holds BrassKey ring", check_map["contact:key_grip"]["description"])
+            self.assertIn("contact:hidden_sheath", check_map)
+            self.assertEqual(check_map["contact:hidden_sheath"]["expected"], "hidden")
+            self.assertEqual(
+                check_map["contact:hidden_sheath"]["description"],
+                "sheath stays obscured behind HeroB cloak fold",
+            )
+            self.assertEqual(ink_spec["packet_provenance"]["panel"], "S05-012")
+            self.assertEqual(ink_spec["packet_provenance"]["take"], "take_02")
+            self.assertEqual(ink_spec["packet_provenance"]["prompt_sha256"], "def456")
+            self.assertEqual(ink_spec["packet_provenance"], invariants["packet_provenance"])
+
+            # 2. Visible-trait scoping works WITHOUT identity_catalog
+            _, inv_no_cat = compile_panel_spec.compile_panel(
+                minimal_shot,
+                profiles,
+                passes_path,
+                packet=packet,
+            )
+            no_cat_map = {c["id"]: c for c in inv_no_cat["checks"]}
+            self.assertIn("identity_trait:HeroA:jaw_scar", no_cat_map)
+            self.assertIn("identity_trait:HeroA:cuff_stitch", no_cat_map)
+            self.assertTrue(no_cat_map["identity_trait:HeroA:cuff_stitch"]["critical"])
+            self.assertFalse(no_cat_map["identity_trait:HeroA:packet_only_badge"]["critical"])
+
+            # 3. Shot overrides packet defaults, and panel mismatch or off-cast actor is rejected
+            override_shot = {
+                "panel_id": "S05-012",
+                "scene_setting": "torchlit courtyard",
+                "actors": [{"name": "HeroA", "expression": "grim frown"}],
+            }
+            ink_over, _ = compile_panel_spec.compile_panel(
+                override_shot, profiles, passes_path, packet=packet
+            )
+            self.assertIn("torchlit courtyard", ink_over["pass1"]["prompt"])
+            self.assertIn("grim frown", ink_over["actors"][0]["prompt"])
+            self.assertEqual([a["name"] for a in ink_over["actors"]], ["HeroA"])
+
+            with self.assertRaisesRegex(ValueError, "does not match packet.panel"):
+                compile_panel_spec.compile_panel(
+                    {"panel_id": "S99-999"}, profiles, passes_path, packet=packet
+                )
+            with self.assertRaisesRegex(ValueError, "not in packet visible cast"):
+                compile_panel_spec.compile_panel(
+                    {"actors": [{"name": "Intruder"}]}, profiles, passes_path, packet=packet
+                )
+
+            # 4. Off-camera character name rejection (word-boundary, case-insensitive)
+            # Substring "ashes" must pass; word-boundary "ash" / "Ash" in Pass 1/2/3 must fail
+            ok_ashes_shot = {
+                "panel_id": "S05-012",
+                "scene_setting": "courtyard scattered with grey ashes",
+            }
+            compile_panel_spec.compile_panel(
+                ok_ashes_shot, profiles, passes_path, identity_catalog=identity_catalog, packet=packet
+            )
+            for bad_field_shot in (
+                {"panel_id": "S05-012", "scene_setting": "waiting beside Ash at the gate"},
+                {"panel_id": "S05-012", "actors": [{"name": "HeroA", "pass2_action": "glancing toward ash"}]},
+                {
+                    "panel_id": "S05-012",
+                    "props": [{"name": "BrassKey", "prompt": "engraved key forged by Ash"}],
+                },
+            ):
+                with self.assertRaisesRegex(ValueError, "off-camera character 'Ash'"):
+                    compile_panel_spec.compile_panel(
+                        bad_field_shot,
+                        profiles,
+                        passes_path,
+                        identity_catalog=identity_catalog,
+                        packet=packet,
+                    )
+
+            # 5. CLI --packet integration
+            shot_file = root / "shot.json"
+            profiles_file = root / "profiles.json"
+            packet_file = root / "packet.json"
+            out_spec = root / "out" / "panel_ink.json"
+            out_inv = root / "out" / "invariants.json"
+            shot_file.write_text(json.dumps(minimal_shot), encoding="utf-8")
+            profiles_file.write_text(json.dumps(profiles), encoding="utf-8")
+            packet_file.write_text(json.dumps(packet), encoding="utf-8")
+            stdout_buf = io.StringIO()
+            with redirect_stdout(stdout_buf):
+                rc = compile_panel_spec.cli(
+                    [
+                        "--shot",
+                        str(shot_file),
+                        "--profiles",
+                        str(profiles_file),
+                        "--passes-manifest",
+                        str(passes_path),
+                        "--packet",
+                        str(packet_file),
+                        "--out-spec",
+                        str(out_spec),
+                        "--out-invariants",
+                        str(out_inv),
+                    ]
+                )
+            self.assertEqual(rc, 0)
+            written_spec = json.loads(out_spec.read_text(encoding="utf-8"))
+            written_inv = json.loads(out_inv.read_text(encoding="utf-8"))
+            self.assertEqual(written_spec["packet_provenance"]["panel"], "S05-012")
+            self.assertEqual(written_inv["packet_provenance"]["take"], "take_02")
+
+    def test_independent_head_orientation_rear_facing_pass2_guard_matrix(self):
+        with TemporaryDirectory() as tmp:
+            root = Path(tmp)
+            style_lora = root / "style.safetensors"
+            hero_lora = root / "hero.safetensors"
+            style_lora.write_bytes(b"weights")
+            hero_lora.write_bytes(b"weights")
+
+            profiles = {
+                "HeroA": {
+                    "trigger": "heroa_tok",
+                    "lora_path": str(hero_lora),
+                    "appearance": "rangy courier",
+                    "wardrobe": "linen coat",
+                    "asymmetric_props": [
+                        {
+                            "side": "L",
+                            "text": "brass satchel strap across {side} shoulder",
+                            "pass_scope": "both",
+                        }
+                    ],
+                }
+            }
+
+            # Case 1: Body away (camera_azimuth_deg=165), Head profile (head_azimuth_deg=75 AND pose_axes.Head.view="profile") -> Pass 2 RUNS!
+            passes_case1 = _write_passes_fixture(
+                root / "passes_c1",
+                actors={
+                    "HeroA": {
+                        "camera_azimuth_deg": 165.0,
+                        "head_azimuth_deg": 75.0,
+                        "head_view": "profile",
+                        "head_bbox": [80, 20, 140, 80],
+                    }
+                },
+            )
+            shot_c1 = {
+                "panel_id": "S06-001",
+                "scene_setting": "alleyway",
+                "style_lora": {"path": str(style_lora), "scale": 1.0},
+                "actors": [{"name": "HeroA"}],
+            }
+            ink_c1, inv_c1 = compile_panel_spec.compile_panel(shot_c1, profiles, passes_case1)
+            self.assertEqual([a["name"] for a in ink_c1["actors"]], ["HeroA"])
+            self.assertNotIn("skipped_rear_head_actors", ink_c1)
+            # Pass 1 keeps body rear view and Pass 2 torso prop uses camera_azimuth_deg=165 ("viewer's left" for L;
+            # head_azimuth_deg=75 would have flipped L to "viewer's right"), while Pass 2 angle_label uses
+            # head_azimuth_deg=75 ("side profile").
+            self.assertIn("rear view", ink_c1["pass1"]["prompt"])
+            self.assertIn("side profile", ink_c1["actors"][0]["prompt"])
+            self.assertIn("viewer's left", ink_c1["actors"][0]["prompt"])
+            self.assertNotIn("viewer's right", ink_c1["actors"][0]["prompt"])
+            self.assertFalse(inv_c1["rig_states"]["HeroA"].get("pass2_skipped_rear_head", False))
+            ink_panel.validate_panel_spec(ink_c1, base_dir=passes_case1.parent)
+
+            # Case 1b: Body away (165) in legacy passes without head_azimuth_deg, but packet pose_axes.Head.view="profile" -> Pass 2 RUNS!
+            passes_c1_pkt = _write_passes_fixture(
+                root / "passes_c1_pkt",
+                actors={"HeroA": {"camera_azimuth_deg": 165.0, "head_bbox": [80, 20, 140, 80]}},
+            )
+            pkt_c1 = {
+                "panel": "S06-001",
+                "actors_meta": {"HeroA": {"hood_state": "none"}},
+                "pose_axes": {"HeroA": {"Head": {"facing": "left", "view": "profile"}}},
+            }
+            ink_c1_pkt, _ = compile_panel_spec.compile_panel(
+                shot_c1, profiles, passes_c1_pkt, packet=pkt_c1
+            )
+            self.assertEqual([a["name"] for a in ink_c1_pkt["actors"]], ["HeroA"])
+            self.assertIn("rear view", ink_c1_pkt["pass1"]["prompt"])
+            self.assertIn("side profile", ink_c1_pkt["actors"][0]["prompt"])
+
+            # Case 1c: Body away (165) in legacy passes without head_azimuth_deg, packet pose_axes.Head.view="toward camera" -> Pass 2 uses "front view"
+            pkt_c1_front = {
+                "panel": "S06-001",
+                "actors_meta": {"HeroA": {"hood_state": "none"}},
+                "pose_axes": {"HeroA": {"Head": {"facing": "front", "view": "toward camera"}}},
+            }
+            ink_c1_front, _ = compile_panel_spec.compile_panel(
+                shot_c1, profiles, passes_c1_pkt, packet=pkt_c1_front
+            )
+            self.assertEqual([a["name"] for a in ink_c1_front["actors"]], ["HeroA"])
+            self.assertIn("rear view", ink_c1_front["pass1"]["prompt"])
+            self.assertIn("front view", ink_c1_front["actors"][0]["prompt"])
+
+            # Case 2: Body front (camera_azimuth_deg=0), Head away (head_azimuth_deg=150 AND pose_axes.Head.view="away from camera") -> Pass 2 SKIPPED!
+            passes_c2 = _write_passes_fixture(
+                root / "passes_c2",
+                actors={
+                    "HeroA": {
+                        "camera_azimuth_deg": 0.0,
+                        "head_azimuth_deg": 150.0,
+                        "head_view": "away from camera",
+                        "head_bbox": [80, 20, 140, 80],
+                    }
+                },
+            )
+            ink_c2, inv_c2 = compile_panel_spec.compile_panel(shot_c1, profiles, passes_c2)
+            self.assertEqual(ink_c2["actors"], [])
+            self.assertIn("rangy courier", ink_c2["pass1"]["prompt"])
+            self.assertEqual(len(ink_c2["skipped_rear_head_actors"]), 1)
+            self.assertEqual(ink_c2["skipped_rear_head_actors"][0]["name"], "HeroA")
+            self.assertEqual(ink_c2["skipped_rear_head_actors"][0]["head_azimuth_deg"], 150.0)
+            self.assertEqual(ink_c2["skipped_rear_head_actors"][0]["camera_azimuth_deg"], 0.0)
+            self.assertTrue(inv_c2["rig_states"]["HeroA"]["pass2_skipped_rear_head"])
+            self.assertEqual(inv_c2["rig_states"]["HeroA"]["head_azimuth_deg"], 150.0)
+            ink_panel.validate_panel_spec(ink_c2, base_dir=passes_c2.parent)
+
+            # Case 2b: Body front (0) in passes without head_azimuth_deg, packet pose_axes.Head.view="away from camera" -> Pass 2 SKIPPED!
+            passes_c2_pkt = _write_passes_fixture(
+                root / "passes_c2_pkt",
+                actors={"HeroA": {"camera_azimuth_deg": 0.0, "head_bbox": [80, 20, 140, 80]}},
+            )
+            pkt_c2 = {
+                "panel": "S06-001",
+                "actors_meta": {"HeroA": {"hood_state": "none"}},
+                "pose_axes": {"HeroA": {"Head": {"facing": "back", "view": "away from camera"}}},
+            }
+            ink_c2_pkt, inv_c2_pkt = compile_panel_spec.compile_panel(
+                shot_c1, profiles, passes_c2_pkt, packet=pkt_c2
+            )
+            self.assertEqual(ink_c2_pkt["actors"], [])
+            self.assertEqual(ink_c2_pkt["skipped_rear_head_actors"][0]["head_view"], "away from camera")
+            self.assertTrue(inv_c2_pkt["rig_states"]["HeroA"]["pass2_skipped_rear_head"])
+
+            # Case 3: Both away (170, 165) -> Pass 2 SKIPPED; force_pass2_rear_head=True overrides and runs Pass 2!
+            passes_c3 = _write_passes_fixture(
+                root / "passes_c3",
+                actors={
+                    "HeroA": {
+                        "camera_azimuth_deg": 170.0,
+                        "head_azimuth_deg": 165.0,
+                        "head_view": "away from camera",
+                        "head_bbox": [80, 20, 140, 80],
+                    }
+                },
+            )
+            ink_c3_skip, inv_c3_skip = compile_panel_spec.compile_panel(shot_c1, profiles, passes_c3)
+            self.assertEqual(ink_c3_skip["actors"], [])
+            self.assertTrue(inv_c3_skip["rig_states"]["HeroA"]["pass2_skipped_rear_head"])
+
+            shot_c3_force = json.loads(json.dumps(shot_c1))
+            shot_c3_force["actors"][0]["force_pass2_rear_head"] = True
+            ink_c3_force, inv_c3_force = compile_panel_spec.compile_panel(
+                shot_c3_force, profiles, passes_c3
+            )
+            self.assertEqual([a["name"] for a in ink_c3_force["actors"]], ["HeroA"])
+            self.assertNotIn("skipped_rear_head_actors", ink_c3_force)
+            self.assertNotIn("pass2_skipped_rear_head", inv_c3_force["rig_states"]["HeroA"])
+
+            # Case 4: Legacy passes.json with no head orientation and no pose_axes -> falls back cleanly to camera_azimuth_deg
+            passes_c4_rear = _write_passes_fixture(
+                root / "passes_c4_rear",
+                actors={"HeroA": {"camera_azimuth_deg": 160.0, "head_bbox": [80, 20, 140, 80]}},
+            )
+            ink_c4_rear, inv_c4_rear = compile_panel_spec.compile_panel(shot_c1, profiles, passes_c4_rear)
+            self.assertEqual(ink_c4_rear["actors"], [])
+            self.assertTrue(inv_c4_rear["rig_states"]["HeroA"]["pass2_skipped_rear_head"])
+
+            passes_c4_front = _write_passes_fixture(
+                root / "passes_c4_front",
+                actors={"HeroA": {"camera_azimuth_deg": 45.0, "head_bbox": [80, 20, 140, 80]}},
+            )
+            ink_c4_front, inv_c4_front = compile_panel_spec.compile_panel(shot_c1, profiles, passes_c4_front)
+            self.assertEqual([a["name"] for a in ink_c4_front["actors"]], ["HeroA"])
+            self.assertNotIn("pass2_skipped_rear_head", inv_c4_front["rig_states"]["HeroA"])
+
+            # Threshold validation on rear_head_azimuth_deg
+            with self.assertRaises(ValueError):
+                compile_panel_spec.compile_panel(
+                    {**shot_c1, "rear_head_azimuth_deg": 0.0}, profiles, passes_c4_front
+                )
+            with self.assertRaises(ValueError):
+                compile_panel_spec.compile_panel(
+                    {**shot_c1, "rear_head_azimuth_deg": 181.0}, profiles, passes_c4_front
+                )
+
 
 if __name__ == "__main__":
     unittest.main()
