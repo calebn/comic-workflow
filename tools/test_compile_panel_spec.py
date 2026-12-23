@@ -966,6 +966,12 @@ class CompilePanelSpecTests(unittest.TestCase):
             with self.assertRaises(ValueError):
                 compile_panel_spec.compile_panel(bad_flag_shot, profiles, passes_path)
 
+            # min_crop_px is prop-only and MUST be rejected on actors[*] as an unknown key
+            bad_actor_min_crop = json.loads(json.dumps(shot_spec))
+            bad_actor_min_crop["actors"][0]["min_crop_px"] = 220
+            with self.assertRaisesRegex(ValueError, "Unknown key"):
+                compile_panel_spec.compile_panel(bad_actor_min_crop, profiles, passes_path)
+
 
 if __name__ == "__main__":
     unittest.main()

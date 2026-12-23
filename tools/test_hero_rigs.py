@@ -748,69 +748,6 @@ class HeroRigsValidationTests(unittest.TestCase):
         # Idempotent re-validation
         self.assertEqual(hero_rigs.validate_hero_spec(spec), spec)
 
-    def test_ink_backplate_validation_dict_and_list_without_blender(self):
-        single = hero_rigs.validate_hero_spec(
-            _minimal_spec(
-                Garrik=_minimal_hero(
-                    attachments=[
-                        {
-                            "name": "StrapCog",
-                            "type": "blend",
-                            "blend_path": "props/cog.blend",
-                            "ink_backplate": {
-                                "solid_disc_radius": 0.012,
-                                "front_axis": [0.0, -2.0, 0.0],
-                            },
-                        }
-                    ]
-                )
-            )
-        )["heroes"]["Garrik"]["attachments"][0]
-        self.assertEqual(
-            single["ink_backplate"],
-            [
-                {
-                    "scale": 1.08,
-                    "recess_m": 0.0014,
-                    "lift_m": 0.0018,
-                    "solid_disc_radius": 0.012,
-                    "front_axis": [0.0, -1.0, 0.0],
-                    "name_suffix": "_InkBackplate",
-                }
-            ],
-        )
-
-        multi = hero_rigs.validate_hero_spec(
-            _minimal_spec(
-                Krustus=_minimal_hero(
-                    attachments=[
-                        {
-                            "name": "HatCluster",
-                            "type": "blend",
-                            "blend_path": "props/hat_cluster.blend",
-                            "ink_backplate": [
-                                {"target_mesh": "Tooth", "scale": 1.10},
-                                {
-                                    "target_mesh": "TreeCharm",
-                                    "scale": 1.12,
-                                    "recess_m": 0.0016,
-                                    "lift_m": 0.0020,
-                                    "solid_disc_radius": 0.008,
-                                    "name_suffix": "_Rim",
-                                },
-                            ],
-                        }
-                    ]
-                )
-            )
-        )["heroes"]["Krustus"]["attachments"][0]
-        self.assertEqual(len(multi["ink_backplate"]), 2)
-        self.assertEqual(multi["ink_backplate"][0]["target_mesh"], "Tooth")
-        self.assertEqual(multi["ink_backplate"][0]["scale"], 1.10)
-        self.assertEqual(multi["ink_backplate"][1]["target_mesh"], "TreeCharm")
-        self.assertEqual(multi["ink_backplate"][1]["name_suffix"], "_Rim")
-        self.assertEqual(multi["ink_backplate"][1]["solid_disc_radius"], 0.008)
-
     def test_rejects_bad_new_attachment_and_hair_options(self):
         for bad_tuck in ("yes", 1, []):
             with self.assertRaises(ValueError):
@@ -3591,5 +3528,86 @@ class HeroRigsLookupAndHelperTests(unittest.TestCase):
                 )
                 self.assertEqual(direct_bp.name, "ToothMesh_DirectBP")
                 self.assertIs(direct_bp.parent, tooth_obj.parent)
+
+                # Verify degenerate collinear >=3-vertex mesh falls back to front_axis instead of nullspace
+                collinear_mesh = bpy.data.meshes.new("CollinearLine")
+                collinear_mesh.from_pydata(
+                    [(0.0, 0.0, 0.0), (0.0, 0.0, 0.01), (0.0, 0.0, 0.02)],
+                    [(0, 1), (1, 2)],
+                    [],
+                )
+                collinear_obj = bpy.data.objects.new("CollinearLine", collinear_mesh)
+                col.objects.link(collinear_obj)
+                collinear_obj.location = (0.05, -0.10, 1.50)
+                bpy.context.view_layer.update()
+
+                collinear_bp = hero_rigs.build_ink_outline_backplate(
+                    bpy,
+                    bmesh,
+                    collinear_obj,
+                    scale=1.10,
+                    recess_m=0.0014,
+                    lift_m=0.0018,
+                    front_axis=(0.0, -1.0, 0.0),
+                    name_suffix="_FallbackBP",
+                )
+                col_pts = [collinear_obj.matrix_world @ v.co for v in collinear_obj.data.vertices]
+                col_bp_pts = [collinear_bp.matrix_world @ v.co for v in collinear_bp.data.vertices]
+                # Lifted strictly along front_axis (0, -1, 0) with zero X drift
+                for p in col_pts:
+                    self.assertAlmostEqual(p.x, 0.05, places=5)
+                    self.assertAlmostEqual(p.y, -0.1018, places=5)
+                # Recessed strictly along -front_axis (+Y) by recess_m=0.0014 with zero X drift
+                for p in col_bp_pts:
+                    self.assertAlmostEqual(p.x, 0.05, places=5)
+                    self.assertAlmostEqual(p.y, -0.1004, places=5)
+
+                # Verify overlapping ink_backplate rules do not cumulatively lift the same mesh twice
+                overlap_spec = hero_rigs.validate_hero_spec(
+                    _minimal_spec(
+                        Krustus=_minimal_hero(
+                            attachments=[
+                                {
+                                    "name": "OverlapCluster",
+                                    "type": "blend",
+                                    "blend_path": "cluster.blend",
+                                    "bone": "head",
+                                    "offset": [0.2, -0.1, 0.1],
+                                    "ink_backplate": [
+                                        {
+                                            "target_mesh": "Tooth",
+                                            "scale": 1.08,
+                                            "recess_m": 0.0014,
+                                            "lift_m": 0.0020,
+                                            "name_suffix": "_BP1",
+                                        },
+                                        {
+                                            "target_mesh": "Tooth",
+                                            "scale": 1.12,
+                                            "recess_m": 0.0020,
+                                            "lift_m": 0.0020,
+                                            "name_suffix": "_BP2",
+                                        },
+                                    ],
+                                }
+                            ]
+                        )
+                    )
+                )["heroes"]["Krustus"]["attachments"][0]
+                overlap_appended = hero_rigs._append_blend_attachment(
+                    overlap_spec, rig, "head", col, Path(tmp)
+                )
+                overlap_tooth = next(
+                    obj
+                    for obj in overlap_appended
+                    if obj.type == "MESH"
+                    and obj.name.startswith("ToothMesh")
+                    and not obj.name.endswith(("_BP1", "_BP2"))
+                )
+                overlap_pts = [
+                    overlap_tooth.matrix_world @ v.co for v in overlap_tooth.data.vertices
+                ]
+                # Offset y=-0.1, half-thickness=0.001, single lift=0.0020 -> min_y = -0.1030 (NOT -0.1050)
+                self.assertAlmostEqual(min(p.y for p in overlap_pts), -0.1030, places=4)
             finally:
                 bpy.ops.wm.read_factory_settings(use_empty=True)

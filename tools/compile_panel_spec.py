@@ -69,7 +69,6 @@ _ALLOWED_ACTOR_KEYS = frozenset(
         "size",
         "head_fraction",
         "pad_px",
-        "min_crop_px",
         "guide_blend",
         "dilate_px",
         "feather_px",
@@ -1018,9 +1017,10 @@ def compile_panel(
                 )
             ):
                 x0, y0, x1, y1 = (float(v) for v in raw_bbox)
-                bbox_span = max(x1 - x0, y1 - y0)
-                needed_pad = max(0, math.ceil((effective_min_crop_px - bbox_span) / 2))
-                resolved_pad_px = max(base_pad_px, needed_pad)
+                if x1 > x0 and y1 > y0:
+                    bbox_span = max(x1 - x0, y1 - y0)
+                    needed_pad = max(0, math.ceil((effective_min_crop_px - bbox_span) / 2))
+                    resolved_pad_px = max(base_pad_px, needed_pad)
         prop_lora: dict[str, Any] | None = None
         if prop.character_lora_owner is not None:
             owner = prop.character_lora_owner

@@ -4001,16 +4001,17 @@ def build_ink_outline_backplate(
     front_vec = np.array([c / front_norm for c in front_vec_list], dtype=np.float64)
 
     if len(world_pts) >= 3:
-        _, _, vh = np.linalg.svd(centered, full_matrices=False)
-        normal = vh[2].copy()
-        n_norm = float(np.linalg.norm(normal))
-        if n_norm <= 1e-12:
+        _, s, vh = np.linalg.svd(centered, full_matrices=False)
+        if len(s) < 2 or float(s[1]) <= 1e-12:
             normal = front_vec.copy()
+            u_cand = np.array([1.0, 0.0, 0.0], dtype=np.float64)
+            u_cand = u_cand - float(np.dot(u_cand, normal)) * normal
         else:
-            normal = normal / n_norm
-        if float(np.dot(normal, front_vec)) < 0.0:
-            normal = -normal
-        u_cand = vh[0] - float(np.dot(vh[0], normal)) * normal
+            normal = vh[2].copy()
+            normal = normal / float(np.linalg.norm(normal))
+            if float(np.dot(normal, front_vec)) < 0.0:
+                normal = -normal
+            u_cand = vh[0] - float(np.dot(vh[0], normal)) * normal
     else:
         normal = front_vec.copy()
         u_cand = np.array([1.0, 0.0, 0.0], dtype=np.float64)
@@ -4290,6 +4291,7 @@ def _append_blend_attachment(
             else list(raw_backplate)
         )
         mesh_objects = [obj for obj in appended if getattr(obj, "type", None) == "MESH"]
+        lifted_obj_names: set[str] = set()
         for bp_cfg in bp_items:
             target_substr = bp_cfg.get("target_mesh")
             if target_substr is not None:
@@ -4307,17 +4309,21 @@ def _append_blend_attachment(
             else:
                 targets = mesh_objects
             for src_obj in targets:
+                raw_lift_m = bp_cfg.get("lift_m", 0.0018)
+                effective_lift_m = 0.0 if src_obj.name in lifted_obj_names else raw_lift_m
                 bp_obj = build_ink_outline_backplate(
                     bpy,
                     bmesh,
                     src_obj,
                     scale=bp_cfg.get("scale", 1.08),
                     recess_m=bp_cfg.get("recess_m", 0.0014),
-                    lift_m=bp_cfg.get("lift_m", 0.0018),
+                    lift_m=effective_lift_m,
                     solid_disc_radius=bp_cfg.get("solid_disc_radius", 0.0),
                     front_axis=bp_cfg.get("front_axis", (0.0, -1.0, 0.0)),
                     name_suffix=bp_cfg.get("name_suffix", "_InkBackplate"),
                 )
+                if effective_lift_m != 0.0:
+                    lifted_obj_names.add(src_obj.name)
                 appended.append(bp_obj)
 
     return appended
