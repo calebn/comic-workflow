@@ -2259,6 +2259,7 @@ class InkPanelTests(unittest.TestCase):
                     (704, 116, 985, 407), 1024, 688, pad_px=28, pad_top_px=bad  # type: ignore[arg-type]
                 )
 
+    @unittest.skipUnless(HAS_PIL_NUMPY, "PIL and numpy required for image math tests")
     def test_compute_head_box_and_worker_pad_top_px_fallback(self):
         from PIL import Image
 
@@ -2280,11 +2281,6 @@ class InkPanelTests(unittest.TestCase):
                 mask_path, 256, 256, head_fraction=0.5, pad_px=16, pad_top_px=60
             )
             self.assertLess(tall_box[1], base_box[1])
-
-            try:
-                import numpy  # noqa: F401
-            except ModuleNotFoundError:
-                self.skipTest("numpy not installed; run_mlx_worker fallback verified in mflux-env")
 
             job_path = root / "job.json"
             res_path = root / "result.json"

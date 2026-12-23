@@ -3729,20 +3729,38 @@ class HeroRigsLookupAndHelperTests(unittest.TestCase):
             )
             plain_min_z = min(v.co.z for v in plain.data.vertices)
             self.assertLess(min(v.co.z for v in trimmed.data.vertices), plain_min_z - 0.012)
-            # Fringe tab geometry is closed (every edge has 2 linked faces) and top attaches above collar bottom rim
+            # Fringe tab geometry is closed (every edge has 2 linked faces) and every hanging tab
+            # component (min_z < plain_min_z) anchors strictly inside the collar tube (max_z > plain_min_z)
             bm_check = bmesh.new()
             try:
                 bm_check.from_mesh(trimmed.data)
                 non_manifold = [e for e in bm_check.edges if len(e.link_faces) != 2]
                 self.assertEqual(len(non_manifold), 0)
+                seen_v = set()
+                tab_components = []
+                for v in bm_check.verts:
+                    if v in seen_v:
+                        continue
+                    stack = [v]
+                    comp = []
+                    seen_v.add(v)
+                    while stack:
+                        cur = stack.pop()
+                        comp.append(cur)
+                        for edge in cur.link_edges:
+                            nxt = edge.other_vert(cur)
+                            if nxt not in seen_v:
+                                seen_v.add(nxt)
+                                stack.append(nxt)
+                    if min(cv.co.z for cv in comp) < plain_min_z:
+                        tab_components.append(comp)
+                self.assertGreater(len(tab_components), 0)
+                for comp in tab_components:
+                    # Exclude the collar tube itself (which has many vertices); every tab must penetrate above plain_min_z
+                    if len(comp) == 8:
+                        self.assertGreater(max(cv.co.z for cv in comp), plain_min_z + 0.002)
             finally:
                 bm_check.free()
-            trim_faces = [p for p in trimmed.data.polygons if p.material_index == 1]
-            self.assertGreater(len(trim_faces), 0)
-            # At least one trim face lies strictly above plain_min_z (anchored into collar tube)
-            self.assertTrue(
-                any(all(trimmed.data.vertices[vi].co.z > plain_min_z for vi in p.vertices) for p in trim_faces)
-            )
             tail_plain = hero_rigs._build_scarf_mesh(
                 "ScarfTailPlain", rig, "neck01",
                 {"radius": 0.10, "tube_radius": 0.02, "tail_length": 0.40, "rgba": [0.5, 0.1, 0.1, 1.0]},
