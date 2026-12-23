@@ -931,6 +931,36 @@ class RenderPassesTests(unittest.TestCase):
             # Foreground excluded prop center must NOT have background horizontal lines bleeding through it
             self.assertEqual(int((line[54:74, 54:74, 0] < 0.5).sum()), 0)
             self.assertFalse((out_dir / ".lineart_exclude_mask.tmp.png").exists())
+            self.assertFalse((out_dir / ".lineart.png.occl.tmp.png").exists())
+
+            # Adding a non-excluded foreground occluder in front of the excluded plane keeps its own lines intact
+            bpy.ops.wm.open_mainfile(filepath=str(blend_path), load_ui=False, use_scripts=False)
+            bpy.ops.mesh.primitive_cube_add(size=0.32, location=(0.0, -1.2, 1.2))
+            front_box = bpy.context.active_object
+            front_box.name = "FrontActorBox"
+            front_box.parent = bpy.data.objects["MPFB_Hero"]
+            bpy.ops.wm.save_as_mainfile(filepath=str(blend_path))
+            out_dir2 = root / "passes_occl_front"
+            with patch("sys.stdout", io.StringIO()):
+                rc2 = render_passes.cli(
+                    [
+                        "--blend", str(blend_path), "--out", str(out_dir2),
+                        "--actors", "Hero", "--width", "128", "--height", "128",
+                        "--lineart-exclude", "ExcludedFeather",
+                    ]
+                )
+            self.assertEqual(rc2, 0)
+            img2 = bpy.data.images.load(str(out_dir2 / "lineart.png"), check_existing=False)
+            try:
+                line2 = np.flipud(
+                    np.array(img2.pixels[:], dtype=np.float32).reshape(128, 128, 4)[:, :, :3]
+                )
+            finally:
+                bpy.data.images.remove(img2)
+            # Non-excluded front box silhouette edges survive in center region
+            self.assertGreater(int((line2[48:80, 48:80, 0] < 0.5).sum()), 12)
+            self.assertFalse((out_dir2 / ".lineart_exclude_mask.tmp.png").exists())
+            self.assertFalse((out_dir2 / ".lineart.png.occl.tmp.png").exists())
 
 
 if __name__ == "__main__":

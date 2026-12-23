@@ -3652,11 +3652,14 @@ class HeroRigsLookupAndHelperTests(unittest.TestCase):
             bone.tail = (0.0, 0.0, 1.60)
             bpy.ops.object.mode_set(mode="OBJECT")
 
-            # 1. Hand-and-eye clasp: low splayed thumb on viewer-left (-X), mirror flips to +X
+            # 1. Hand-and-eye clasp: low splayed thumb on viewer-left (-X), mirror flips to +X, exact translation
             clasp = hero_rigs.build_hand_and_eye_clasp(
                 bpy, bmesh, name="ClaspTest", parent=rig, parent_bone="neck01",
                 location=(0.0, -0.15, 1.50), scale=1.0, collection=col, mirror_thumb=False,
             )
+            self.assertAlmostEqual(clasp.matrix_world.translation.x, 0.0, places=4)
+            self.assertAlmostEqual(clasp.matrix_world.translation.y, -0.15, places=4)
+            self.assertAlmostEqual(clasp.matrix_world.translation.z, 1.50, places=4)
             pts = [clasp.matrix_world @ v.co for v in clasp.data.vertices]
             min_x = min(p.x for p in pts)
             max_x = max(p.x for p in pts)
@@ -3670,26 +3673,50 @@ class HeroRigsLookupAndHelperTests(unittest.TestCase):
             mpts = [clasp_mir.matrix_world @ v.co for v in clasp_mir.data.vertices]
             self.assertGreater(max(p.x for p in mpts), 0.050)
 
-            # 2. Rounded beard widening lower V-tapered silhouette and lifting bottom center apex
+            # 2. Rounded beard widening lower V-tapered silhouette, lifting bottom apex, leaving upper verts intact,
+            #    and validating parameters/edge cases before early returns
+            with self.assertRaises(ValueError):
+                hero_rigs.reshape_rounded_beard(bpy, rig, rig)
+            bm_empty = bmesh.new()
+            beard_empty = hero_rigs._create_bmesh_object("BeardEmpty", bm_empty, col)
+            self.assertEqual(hero_rigs.reshape_rounded_beard(bpy, beard_empty, None), 0)
+            with self.assertRaises(ValueError):
+                hero_rigs.reshape_rounded_beard(bpy, beard_empty, None, lower_width_scale=0.5)
+            with self.assertRaises(ValueError):
+                hero_rigs.reshape_rounded_beard(bpy, beard_empty, None, chin_lift_m=-0.01)
+
             bm = bmesh.new()
             for z, hw in ((1.40, 0.02), (1.45, 0.05), (1.50, 0.08)):
                 for x in (-hw, 0.0, hw):
                     bm.verts.new((x, -0.10, z))
             beard = hero_rigs._create_bmesh_object("BeardTest", bm, col)
+            upper_before = [(v.co.x, v.co.y, v.co.z) for v in beard.data.vertices if v.co.z >= 1.49]
             before_w = max(v.co.x for v in beard.data.vertices if abs(v.co.z - 1.45) < 0.005) - min(
                 v.co.x for v in beard.data.vertices if abs(v.co.z - 1.45) < 0.005
             )
             before_apex_z = min(v.co.z for v in beard.data.vertices if abs(v.co.x) < 0.005)
             changed = hero_rigs.reshape_rounded_beard(bpy, beard, rig, lower_width_scale=1.30, chin_lift_m=0.015)
             self.assertGreater(changed, 0)
+            upper_after = [(v.co.x, v.co.y, v.co.z) for v in beard.data.vertices if v.co.z >= 1.49]
+            self.assertEqual(upper_before, upper_after)
             after_w = max(v.co.x for v in beard.data.vertices if v.co.z < 1.47 and v.co.z > 1.43) - min(
                 v.co.x for v in beard.data.vertices if v.co.z < 1.47 and v.co.z > 1.43
             )
             after_apex_z = min(v.co.z for v in beard.data.vertices if abs(v.co.x) < 0.005)
             self.assertGreater(after_w, before_w * 1.14)
             self.assertGreater(after_apex_z, before_apex_z + 0.010)
+            # Short beard clamp: chin_lift_m larger than lower band height must never lift above z_split
+            bm_short = bmesh.new()
+            for z in (1.40, 1.41, 1.42):
+                bm_short.verts.new((0.0, -0.10, z))
+            beard_short = hero_rigs._create_bmesh_object("BeardShort", bm_short, col)
+            hero_rigs.reshape_rounded_beard(bpy, beard_short, rig, chin_lift_m=0.06, lower_fraction=0.65)
+            self.assertLessEqual(
+                beard_short.data.vertices[0].co.z, 1.40 + 0.02 * 0.65 + 1e-6
+            )
 
-            # 3. Scarf fringe lowers trim verts below collar bottom rim when trim_rgba is present
+            # 3. Scarf fringe: trim faces attached inside collar tube (top inside collar bbox, bottom hanging below),
+            #    manifold closed shells, material_index == 1, plus trailing tail fringe when tail_length > 0.0
             plain = hero_rigs._build_scarf_mesh(
                 "ScarfPlain", rig, "neck01",
                 {"radius": 0.10, "tube_radius": 0.02, "tail_length": 0.0, "rgba": [0.5, 0.1, 0.1, 1.0]},
@@ -3700,9 +3727,41 @@ class HeroRigsLookupAndHelperTests(unittest.TestCase):
                 {"radius": 0.10, "tube_radius": 0.02, "tail_length": 0.0, "rgba": [0.5, 0.1, 0.1, 1.0], "trim_rgba": [0.9, 0.7, 0.1, 1.0]},
                 col,
             )
-            self.assertLess(
-                min(v.co.z for v in trimmed.data.vertices),
-                min(v.co.z for v in plain.data.vertices) - 0.015,
+            plain_min_z = min(v.co.z for v in plain.data.vertices)
+            self.assertLess(min(v.co.z for v in trimmed.data.vertices), plain_min_z - 0.012)
+            # Fringe tab geometry is closed (every edge has 2 linked faces) and top attaches above collar bottom rim
+            bm_check = bmesh.new()
+            try:
+                bm_check.from_mesh(trimmed.data)
+                non_manifold = [e for e in bm_check.edges if len(e.link_faces) != 2]
+                self.assertEqual(len(non_manifold), 0)
+            finally:
+                bm_check.free()
+            trim_faces = [p for p in trimmed.data.polygons if p.material_index == 1]
+            self.assertGreater(len(trim_faces), 0)
+            # At least one trim face lies strictly above plain_min_z (anchored into collar tube)
+            self.assertTrue(
+                any(all(trimmed.data.vertices[vi].co.z > plain_min_z for vi in p.vertices) for p in trim_faces)
             )
+            tail_plain = hero_rigs._build_scarf_mesh(
+                "ScarfTailPlain", rig, "neck01",
+                {"radius": 0.10, "tube_radius": 0.02, "tail_length": 0.40, "rgba": [0.5, 0.1, 0.1, 1.0]},
+                col,
+            )
+            tail_trimmed = hero_rigs._build_scarf_mesh(
+                "ScarfTailTrimmed", rig, "neck01",
+                {"radius": 0.10, "tube_radius": 0.02, "tail_length": 0.40, "rgba": [0.5, 0.1, 0.1, 1.0], "trim_rgba": [0.9, 0.7, 0.1, 1.0]},
+                col,
+            )
+            self.assertLess(
+                min(v.co.z for v in tail_trimmed.data.vertices),
+                min(v.co.z for v in tail_plain.data.vertices) - 0.025,
+            )
+            bm_tail = bmesh.new()
+            try:
+                bm_tail.from_mesh(tail_trimmed.data)
+                self.assertEqual(len([e for e in bm_tail.edges if len(e.link_faces) != 2]), 0)
+            finally:
+                bm_tail.free()
         finally:
             bpy.ops.wm.read_factory_settings(use_empty=True)

@@ -2244,6 +2244,79 @@ class InkPanelTests(unittest.TestCase):
         self.assertEqual(tall[1], 26)
         self.assertEqual(tall[2] - tall[0], tall[3] - tall[1])
         self.assertGreaterEqual(tall[3], 435)
+        # pad_top_px < pad_px keeps pad_px floor; oversized pad_top_px clamps top cleanly to 0
+        self.assertEqual(
+            ink_panel.square_head_box_from_bbox((704, 116, 985, 407), 1024, 688, pad_px=28, pad_top_px=10),
+            sym,
+        )
+        clamped = ink_panel.square_head_box_from_bbox(
+            (704, 116, 985, 407), 1024, 688, pad_px=28, pad_top_px=300
+        )
+        self.assertEqual(clamped[1], 0)
+        for bad in (-1, True, False, 12.5, "10"):
+            with self.assertRaises(ValueError):
+                ink_panel.square_head_box_from_bbox(
+                    (704, 116, 985, 407), 1024, 688, pad_px=28, pad_top_px=bad  # type: ignore[arg-type]
+                )
+
+    def test_compute_head_box_and_worker_pad_top_px_fallback(self):
+        from PIL import Image
+
+        with TemporaryDirectory() as tmp:
+            root = Path(tmp)
+            mask_path = root / "mask_Hero.png"
+            lit_path = root / "lit.png"
+            line_path = root / "line.png"
+            mask_img = Image.new("L", (256, 256), 0)
+            for y in range(80, 220):
+                for x in range(100, 160):
+                    mask_img.putpixel((x, y), 255)
+            mask_img.save(mask_path)
+            Image.new("RGB", (256, 256), (120, 120, 120)).save(lit_path)
+            Image.new("RGB", (256, 256), (255, 255, 255)).save(line_path)
+
+            base_box = ink_panel.compute_head_box(mask_path, 256, 256, head_fraction=0.5, pad_px=16)
+            tall_box = ink_panel.compute_head_box(
+                mask_path, 256, 256, head_fraction=0.5, pad_px=16, pad_top_px=60
+            )
+            self.assertLess(tall_box[1], base_box[1])
+
+            try:
+                import numpy  # noqa: F401
+            except ModuleNotFoundError:
+                self.skipTest("numpy not installed; run_mlx_worker fallback verified in mflux-env")
+
+            job_path = root / "job.json"
+            res_path = root / "result.json"
+            base_job = {
+                "bake_lora": False,
+                "model": {"bake_lora": False},
+                "out_dir": str(root / "out"),
+                "width": 256,
+                "height": 256,
+                "lit": str(lit_path),
+                "lineart": str(line_path),
+                "masks": {"Hero": str(mask_path)},
+                "prepare_only": True,
+                "actors": [
+                    {
+                        "name": "Hero",
+                        "head_fraction": 0.5,
+                        "pad_px": 16,
+                        "pad_top_px": 60,
+                        "use_3d_head_bbox": False,
+                    }
+                ],
+            }
+            job_path.write_text(json.dumps(base_job), encoding="utf-8")
+            result = ink_panel.run_mlx_worker(job_path, res_path)
+            self.assertEqual(tuple(result["head_boxes"]["Hero"]), tall_box)
+
+            bad_job = json.loads(json.dumps(base_job))
+            bad_job["actors"][0]["pad_top_px"] = True
+            job_path.write_text(json.dumps(bad_job), encoding="utf-8")
+            with self.assertRaises(ValueError):
+                ink_panel.run_mlx_worker(job_path, res_path)
 
 
 if __name__ == "__main__":

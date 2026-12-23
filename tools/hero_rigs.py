@@ -2854,8 +2854,10 @@ def _build_scarf_mesh(
             tang = Vector((-sin_u, cos_u, 0.0)).normalized()
             radial = Vector((cos_u, sin_u, 0.0)).normalized()
             tab_len = fringe_len * (0.85 + 0.25 * abs(math.sin(7.0 * u)))
-            p_top = bottom_v + radial * (minor_r * 0.60) + Vector((0.0, 0.0, 0.002))
-            p_bot = bottom_v + radial * (minor_r * 1.05) + Vector((0.0, 0.0, -tab_len))
+            # Anchor p_top strictly inside the lower-outer collar tube cross-section
+            # (r_flat = 0.62 * minor_r, z_tall = 1.32 * minor_r) so tabs attach cleanly.
+            p_top = bottom_v + radial * (minor_r * 0.16) + Vector((0.0, 0.0, minor_r * 0.45))
+            p_bot = bottom_v + radial * (minor_r * 0.88) + Vector((0.0, 0.0, -tab_len))
             t_quad = [
                 bm.verts.new(p_top - tang * fringe_half_w - radial * fringe_thick),
                 bm.verts.new(p_top + tang * fringe_half_w - radial * fringe_thick),
@@ -2872,8 +2874,8 @@ def _build_scarf_mesh(
                 kn = (k + 1) % 4
                 f = bm.faces.new((t_quad[k], t_quad[kn], b_quad[kn], b_quad[k]))
                 f.material_index = 1
-            f_cap = bm.faces.new((b_quad[0], b_quad[3], b_quad[2], b_quad[1]))
-            f_cap.material_index = 1
+            bm.faces.new((t_quad[0], t_quad[3], t_quad[2], t_quad[1])).material_index = 1
+            bm.faces.new((b_quad[0], b_quad[1], b_quad[2], b_quad[3])).material_index = 1
 
     if tail_length > 0.0:
         n_u = 8
@@ -2986,8 +2988,9 @@ def _build_scarf_mesh(
                 ]
                 for k in range(4):
                     kn = (k + 1) % 4
-                    f = bm.faces.new((tq[k], tq[kn], bq[kn], bq[k]))
+                    f = bm.faces.new((tq[kn], tq[k], bq[k], bq[kn]))
                     f.material_index = 1
+                bm.faces.new((tq[0], tq[1], tq[2], tq[3])).material_index = 1
                 bm.faces.new((bq[0], bq[3], bq[2], bq[1])).material_index = 1
 
     bmesh.ops.recalc_face_normals(bm, faces=bm.faces)
@@ -4226,96 +4229,99 @@ def build_hand_and_eye_clasp(
     sx = -1.0 if mirror_thumb else 1.0
 
     bm = bmesh_module.new()
+    try:
+        def _add_prism(pts_xz: Sequence[tuple[float, float]], y0: float, y1: float, mat_idx: int) -> None:
+            front = [bm.verts.new(Vector((x * sx * scale_val, y0 * scale_val, z * scale_val))) for x, z in pts_xz]
+            back = [bm.verts.new(Vector((x * sx * scale_val, y1 * scale_val, z * scale_val))) for x, z in pts_xz]
+            n = len(pts_xz)
+            f_face = bm.faces.new(front if sx > 0 else list(reversed(front)))
+            b_face = bm.faces.new(list(reversed(back)) if sx > 0 else back)
+            f_face.material_index = mat_idx
+            b_face.material_index = mat_idx
+            for i in range(n):
+                ni = (i + 1) % n
+                quad = (front[i], back[i], back[ni], front[ni]) if sx > 0 else (front[ni], back[ni], back[i], front[i])
+                bm.faces.new(quad).material_index = mat_idx
 
-    def _add_prism(pts_xz: Sequence[tuple[float, float]], y0: float, y1: float, mat_idx: int) -> None:
-        front = [bm.verts.new(Vector((x * sx * scale_val, y0 * scale_val, z * scale_val))) for x, z in pts_xz]
-        back = [bm.verts.new(Vector((x * sx * scale_val, y1 * scale_val, z * scale_val))) for x, z in pts_xz]
-        n = len(pts_xz)
-        f_face = bm.faces.new(front if sx > 0 else list(reversed(front)))
-        b_face = bm.faces.new(list(reversed(back)) if sx > 0 else back)
-        f_face.material_index = mat_idx
-        b_face.material_index = mat_idx
-        for i in range(n):
-            ni = (i + 1) % n
-            quad = (front[i], back[i], back[ni], front[ni]) if sx > 0 else (front[ni], back[ni], back[i], front[i])
-            bm.faces.new(quad).material_index = mat_idx
-
-    # Slot 0: brass, Slot 1: dark eyelid/pupil, Slot 2: ivory sclera, Slot 3: brown iris
-    # 1. Wrist cuff (flared collar)
-    _add_prism(
-        [(-0.025, -0.044), (0.025, -0.044), (0.021, -0.028), (-0.021, -0.028)],
-        -0.009, 0.007, 0,
-    )
-    # 2. Rounded palm
-    _add_prism(
-        [
-            (-0.022, -0.028),
-            (0.022, -0.028),
-            (0.027, -0.012),
-            (0.026, 0.012),
-            (0.016, 0.017),
-            (-0.016, 0.017),
-            (-0.027, 0.012),
-            (-0.028, -0.012),
-        ],
-        -0.008, 0.006, 0,
-    )
-    # 3. Low splayed thumb angled ~45 deg out on viewer-left (-X)
-    _add_prism(
-        [
-            (-0.022, -0.022),
-            (-0.036, -0.011),
-            (-0.056, 0.007),
-            (-0.057, 0.014),
-            (-0.050, 0.017),
-            (-0.033, 0.004),
-            (-0.024, -0.005),
-        ],
-        -0.008, 0.005, 0,
-    )
-    # 4. Four upright graduated fingers with clear gaps (index -> tallest middle -> ring -> shortest pinkie)
-    finger_specs = (
-        (-0.0205, 0.012, 0.053, 0.0048),  # index
-        (-0.0070, 0.014, 0.064, 0.0050),  # middle (tallest)
-        (0.0068, 0.013, 0.056, 0.0048),   # ring
-        (0.0200, 0.010, 0.044, 0.0044),   # pinkie (shortest)
-    )
-    for fx, z0, z1, hw in finger_specs:
+        # Slot 0: brass, Slot 1: dark eyelid/pupil, Slot 2: ivory sclera, Slot 3: brown iris
+        # 1. Wrist cuff (flared collar)
+        _add_prism(
+            [(-0.025, -0.044), (0.025, -0.044), (0.021, -0.028), (-0.021, -0.028)],
+            -0.009, 0.007, 0,
+        )
+        # 2. Rounded palm
         _add_prism(
             [
-                (fx - hw, z0),
-                (fx + hw, z0),
-                (fx + hw, z1 - 0.005),
-                (fx + hw * 0.55, z1),
-                (fx - hw * 0.55, z1),
-                (fx - hw, z1 - 0.005),
+                (-0.022, -0.028),
+                (0.022, -0.028),
+                (0.027, -0.012),
+                (0.026, 0.012),
+                (0.016, 0.017),
+                (-0.016, 0.017),
+                (-0.027, 0.012),
+                (-0.028, -0.012),
             ],
-            -0.0075, 0.0055, 0,
+            -0.008, 0.006, 0,
         )
+        # 3. Low splayed thumb angled ~45 deg out on viewer-left (-X), offset slightly forward to avoid z-fighting
+        _add_prism(
+            [
+                (-0.022, -0.022),
+                (-0.036, -0.011),
+                (-0.056, 0.007),
+                (-0.057, 0.014),
+                (-0.050, 0.017),
+                (-0.033, 0.004),
+                (-0.024, -0.005),
+            ],
+            -0.0082, 0.005, 0,
+        )
+        # 4. Four upright graduated fingers with clear gaps (index -> tallest middle -> ring -> shortest pinkie)
+        finger_specs = (
+            (-0.0205, 0.012, 0.053, 0.0048),  # index
+            (-0.0070, 0.014, 0.064, 0.0050),  # middle (tallest)
+            (0.0068, 0.013, 0.056, 0.0048),   # ring
+            (0.0200, 0.010, 0.044, 0.0044),   # pinkie (shortest)
+        )
+        for fx, z0, z1, hw in finger_specs:
+            _add_prism(
+                [
+                    (fx - hw, z0),
+                    (fx + hw, z0),
+                    (fx + hw, z1 - 0.005),
+                    (fx + hw * 0.55, z1),
+                    (fx - hw * 0.55, z1),
+                    (fx - hw, z1 - 0.005),
+                ],
+                -0.0075, 0.0055, 0,
+            )
 
-    # 5. Centered protruding almond eye (dark lid rim, bright ivory sclera, brown iris, black pupil)
-    eye_cz = -0.006
-    def _almond(rx: float, rz: float, n: int = 16) -> list[tuple[float, float]]:
-        pts = []
-        for i in range(n):
-            a = 2.0 * math.pi * i / n
-            c, s = math.cos(a), math.sin(a)
-            pts.append((rx * c, eye_cz + rz * s * (1.0 - 0.25 * c * c)))
-        return pts
+        # 5. Centered protruding almond eye (dark lid rim, bright ivory sclera, brown iris, black pupil)
+        eye_cz = -0.006
+        def _almond(rx: float, rz: float, n: int = 16) -> list[tuple[float, float]]:
+            pts = []
+            for i in range(n):
+                a = 2.0 * math.pi * i / n
+                c, s = math.cos(a), math.sin(a)
+                pts.append((rx * c, eye_cz + rz * s * (1.0 - 0.25 * c * c)))
+            return pts
 
-    _add_prism(_almond(0.0215, 0.0118), -0.0115, -0.0075, 1)
-    _add_prism(_almond(0.0185, 0.0092), -0.0132, -0.0105, 2)
+        _add_prism(_almond(0.0215, 0.0118), -0.0115, -0.0075, 1)
+        _add_prism(_almond(0.0185, 0.0092), -0.0132, -0.0105, 2)
 
-    def _disc(rx: float, rz: float, y0: float, y1: float, mat_idx: int, n: int = 16) -> None:
-        pts = [(rx * math.cos(2.0 * math.pi * i / n), eye_cz + rz * math.sin(2.0 * math.pi * i / n)) for i in range(n)]
-        _add_prism(pts, y0, y1, mat_idx)
+        def _disc(rx: float, rz: float, y0: float, y1: float, mat_idx: int, n: int = 16) -> None:
+            pts = [(rx * math.cos(2.0 * math.pi * i / n), eye_cz + rz * math.sin(2.0 * math.pi * i / n)) for i in range(n)]
+            _add_prism(pts, y0, y1, mat_idx)
 
-    _disc(0.0078, 0.0078, -0.0150, -0.0125, 3)
-    _disc(0.0040, 0.0040, -0.0164, -0.0145, 1)
+        _disc(0.0078, 0.0078, -0.0150, -0.0125, 3)
+        _disc(0.0040, 0.0040, -0.0164, -0.0145, 1)
 
-    bmesh_module.ops.recalc_face_normals(bm, faces=bm.faces)
-    target_col = collection or bpy_module.context.scene.collection
-    obj = _create_bmesh_object(clean_name, bm, target_col)
+        bmesh_module.ops.recalc_face_normals(bm, faces=bm.faces)
+        target_col = collection or bpy_module.context.scene.collection
+        obj = _create_bmesh_object(clean_name, bm, target_col)
+    except Exception:
+        bm.free()
+        raise
     obj.data.materials.append(_make_pbr_material(f"{clean_name}_brass", (0.86, 0.62, 0.16, 1.0), metallic=0.55, roughness=0.34))
     obj.data.materials.append(_make_matte_material(f"{clean_name}_dark", (0.015, 0.012, 0.010, 1.0), roughness=0.92))
     obj.data.materials.append(_make_matte_material(f"{clean_name}_sclera", (0.95, 0.93, 0.87, 1.0), roughness=0.45))
@@ -4325,7 +4331,9 @@ def build_hand_and_eye_clasp(
             _parent_to_bone(obj, parent, parent_bone)
         else:
             obj.parent = parent
-    obj.matrix_world.translation = Vector((float(loc_vec[0]), float(loc_vec[1]), float(loc_vec[2])))
+    mw = obj.matrix_world.copy()
+    mw.translation = Vector((float(loc_vec[0]), float(loc_vec[1]), float(loc_vec[2])))
+    obj.matrix_world = mw
     bpy_module.context.view_layer.update()
     return obj
 
@@ -4342,11 +4350,11 @@ def reshape_rounded_beard(
     """Widen lower beard bands and round the center bottom apex into a blunt crescent in actor space."""
     if getattr(beard_obj, "type", None) != "MESH" or getattr(beard_obj, "data", None) is None:
         raise ValueError(f"beard_obj must be a MESH object, got {getattr(beard_obj, 'name', beard_obj)!r}")
-    if rig_obj is None or not getattr(beard_obj.data, "vertices", None):
-        return 0
     width_val = _require_finite_number(lower_width_scale, "lower_width_scale", minimum=1.0, maximum=2.0)
     lift_val = _require_finite_number(chin_lift_m, "chin_lift_m", minimum=0.0, maximum=0.08)
     frac_val = _require_finite_number(lower_fraction, "lower_fraction", exclusive_min=0.0, maximum=1.0)
+    if rig_obj is None or not getattr(beard_obj.data, "vertices", None):
+        return 0
 
     bpy_module.context.view_layer.update()
     rig_inv = rig_obj.matrix_world.inverted()
@@ -4375,7 +4383,7 @@ def reshape_rounded_beard(
         w_factor = 1.0 + (width_val - 1.0) * math.sin(t * math.pi * 0.72)
         new_x = x_center + dx * w_factor
         center_weight = max(0.0, 1.0 - abs(dx) / half_w)
-        new_z = p.z + lift_val * (t ** 1.6) * (center_weight ** 1.4)
+        new_z = min(z_split, p.z + lift_val * (t ** 1.6) * (center_weight ** 1.4))
         new_p = p.copy()
         new_p.x = new_x
         new_p.z = new_z

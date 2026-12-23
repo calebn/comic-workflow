@@ -809,11 +809,18 @@ def export_passes(
         """Erase background Freestyle strokes behind foreground meshes excluded from lineart."""
         import numpy as np
 
-        line_img = bpy.data.images.load(str(lineart_path), check_existing=False)
-        mask_img = bpy.data.images.load(str(exclude_mask_path), check_existing=False)
+        line_img = None
+        mask_img = None
         tmp_out = lineart_path.parent / f".{lineart_path.name}.occl.tmp.png"
         try:
+            line_img = bpy.data.images.load(str(lineart_path), check_existing=False)
+            mask_img = bpy.data.images.load(str(exclude_mask_path), check_existing=False)
             w, h = int(line_img.size[0]), int(line_img.size[1])
+            mw, mh = int(mask_img.size[0]), int(mask_img.size[1])
+            if (mw, mh) != (w, h):
+                raise ValueError(
+                    f"Exclude mask size {(mw, mh)} does not match lineart size {(w, h)}"
+                )
             line_px = np.array(line_img.pixels[:], dtype=np.float32).reshape(h, w, 4)
             mask_px = np.array(mask_img.pixels[:], dtype=np.float32).reshape(h, w, 4)
             occluded = mask_px[:, :, 0] > float(threshold)
@@ -829,8 +836,10 @@ def export_passes(
                 os.replace(tmp_out, lineart_path)
         finally:
             tmp_out.unlink(missing_ok=True)
-            bpy.data.images.remove(line_img)
-            bpy.data.images.remove(mask_img)
+            if line_img is not None:
+                bpy.data.images.remove(line_img)
+            if mask_img is not None:
+                bpy.data.images.remove(mask_img)
 
     prop_mask_paths: dict[str, Path] | None = None
     if prop_specs:
