@@ -15,7 +15,7 @@ import subprocess
 import sys
 import tempfile
 import time
-from typing import Any, Iterable, Mapping, Sequence
+from typing import Any, Iterable, Literal, Mapping, Sequence
 
 REPO_ROOT = Path(__file__).resolve().parents[1]
 PNG_MAGIC = b"\x89PNG\r\n\x1a\n"
@@ -386,6 +386,19 @@ class ActorPass2Spec:
     use_3d_head_bbox: bool = True
 
 
+PropInitSource = Literal["composite", "cel_inside_mask"]
+_VALID_PROP_INIT_SOURCES = frozenset({"composite", "cel_inside_mask"})
+
+
+def validate_prop_init_source(value: Any, label: str = "init_source") -> PropInitSource:
+    """Validate Pass 3 prop init_source mode ('composite' or 'cel_inside_mask')."""
+    if not isinstance(value, str) or value not in _VALID_PROP_INIT_SOURCES:
+        raise ValueError(
+            f"{label} must be one of 'composite', 'cel_inside_mask', got {value!r}"
+        )
+    return value  # type: ignore[return-value]
+
+
 @dataclass(frozen=True)
 class PropPass3Spec:
     name: str
@@ -401,6 +414,7 @@ class PropPass3Spec:
     dilate_px: int = 9
     feather_px: float = 5.0
     box_margin_px: int | None = None
+    init_source: PropInitSource = "composite"
 
 
 def resolve_box_margin_px(
@@ -910,6 +924,11 @@ def _parse_props(
             raise ValueError(f"Duplicate prop in props list: {name!r}")
         seen_props.add(folded)
 
+        init_source = validate_prop_init_source(
+            item.get("init_source", "composite"),
+            f"{label}.init_source",
+        )
+        default_guide_blend = 0.0 if init_source == "cel_inside_mask" else 0.25
         common = _parse_crop_pass_common(
             item,
             label,
@@ -918,11 +937,11 @@ def _parse_props(
             default_style_scale=0.50,
             default_image_strength=0.38,
             default_pad_px=28,
-            default_guide_blend=0.25,
+            default_guide_blend=default_guide_blend,
             default_dilate_px=9,
             default_feather_px=5.0,
         )
-        props.append(PropPass3Spec(name=name, **common))
+        props.append(PropPass3Spec(name=name, init_source=init_source, **common))
     return tuple(props)
 
 
@@ -1239,6 +1258,78 @@ def composite_head_opaque_interior(
     return result
 
 
+def build_prop_pass3_input(
+    comp_img: Any,
+    cel_img: Any,
+    box: tuple[int, int, int, int],
+    prop_mask_path: Path | str | Any,
+    size: int,
+    *,
+    init_source: PropInitSource = "composite",
+    guide_blend: float = 0.0,
+    dilate_px: int = 9,
+    feather_px: float = 5.0,
+    threshold: int = 128,
+) -> Any:
+    """Build the square Pass 3 img2img input crop using either composite or cel_inside_mask."""
+    Image, _, _, ImageFilter, _ = _lazy_import_pil()
+
+    clean_source = validate_prop_init_source(init_source, "init_source")
+    clean_size = _require_non_bool_int(size, "size", minimum=1)
+    clean_blend = _require_finite_float(guide_blend, "guide_blend", minimum=0.0, maximum=1.0)
+    _require_odd_int(dilate_px, "dilate_px", minimum=1)
+    clean_feather = _require_finite_float(feather_px, "feather_px", minimum=0.0)
+    _require_non_bool_int(threshold, "threshold", minimum=0, maximum=254)
+
+    comp_rgb = comp_img.convert("RGB")
+    cel_rgb = cel_img.convert("RGB")
+    full_w, full_h = comp_rgb.size
+    if cel_rgb.size != (full_w, full_h):
+        raise ValueError(
+            f"cel_img size {cel_rgb.size} does not match comp_img size {(full_w, full_h)}"
+        )
+
+    x0, y0, x1, y1 = box
+    if not (0 <= x0 < x1 <= full_w and 0 <= y0 < y1 <= full_h):
+        raise ValueError(f"Crop box {box} out of bounds for image size {(full_w, full_h)}")
+
+    comp_crop = comp_rgb.crop((x0, y0, x1, y1))
+    cel_crop = cel_rgb.crop((x0, y0, x1, y1))
+
+    if clean_source == "composite":
+        crop_in = comp_crop.resize((clean_size, clean_size), Image.Resampling.LANCZOS)
+        if clean_blend > 0.0:
+            cel_resized = cel_crop.resize((clean_size, clean_size), Image.Resampling.LANCZOS)
+            crop_in = Image.blend(crop_in, cel_resized, clean_blend)
+        return crop_in
+
+    if isinstance(prop_mask_path, (str, Path)):
+        with Image.open(Path(prop_mask_path)) as opened:
+            raw_mask = opened.convert("L")
+    else:
+        raw_mask = prop_mask_path.convert("L")
+
+    if raw_mask.size != (full_w, full_h):
+        raw_mask = raw_mask.resize((full_w, full_h), Image.Resampling.BILINEAR)
+
+    binary_crop = raw_mask.crop((x0, y0, x1, y1)).point(lambda v: 255 if v > threshold else 0)
+    alpha_mask = (
+        binary_crop.filter(ImageFilter.MaxFilter(size=dilate_px))
+        if dilate_px > 1
+        else binary_crop
+    )
+    blur_radius = max(0.0, clean_feather * 0.5)
+    if blur_radius > 0.0:
+        alpha_mask = alpha_mask.filter(ImageFilter.GaussianBlur(radius=blur_radius))
+
+    composited = Image.composite(cel_crop, comp_crop, alpha_mask)
+    crop_in = composited.resize((clean_size, clean_size), Image.Resampling.LANCZOS)
+    if clean_blend > 0.0:
+        cel_resized = cel_crop.resize((clean_size, clean_size), Image.Resampling.LANCZOS)
+        crop_in = Image.blend(crop_in, cel_resized, clean_blend)
+    return crop_in
+
+
 def _actor_loras(spec: PanelInkSpec, actor: ActorPass2Spec | PropPass3Spec) -> tuple[list[str], list[float]]:
     paths: list[str] = []
     scales: list[float] = []
@@ -1358,6 +1449,7 @@ def _spec_to_job_payload(
                 "box_margin_px": resolve_box_margin_px(
                     prop.pad_px, prop.dilate_px, prop.box_margin_px
                 ),
+                "init_source": prop.init_source,
                 "prop_bbox": (
                     list(spec.prop_bboxes[prop.name])
                     if prop.name in spec.prop_bboxes
@@ -1623,11 +1715,31 @@ def run_mlx_worker(job_path: Path, out_result_path: Path) -> dict[str, Any]:
         if size % 16 != 0:
             raise ValueError(f"prop {name!r} size must be a multiple of 16, got {size}")
 
-        crop_in = comp_img.crop(box).resize((size, size), Image.Resampling.LANCZOS)
-        guide_blend = float(prop.get("guide_blend", 0.0))
-        if guide_blend > 0.0:
-            cel_crop = cel_img.crop(box).resize((size, size), Image.Resampling.LANCZOS)
-            crop_in = Image.blend(crop_in, cel_crop, guide_blend)
+        init_source = validate_prop_init_source(
+            prop.get("init_source", "composite"),
+            f"prop {name!r} init_source",
+        )
+        dilate_px = _require_odd_int(prop["dilate_px"], f"prop {name!r} dilate_px", minimum=1)
+        feather_px = _require_finite_float(
+            prop["feather_px"], f"prop {name!r} feather_px", minimum=0.0
+        )
+        guide_blend = _require_finite_float(
+            prop.get("guide_blend", 0.0),
+            f"prop {name!r} guide_blend",
+            minimum=0.0,
+            maximum=1.0,
+        )
+        crop_in = build_prop_pass3_input(
+            comp_img,
+            cel_img,
+            box,
+            prop_masks[name],
+            size,
+            init_source=init_source,
+            guide_blend=guide_blend,
+            dilate_px=dilate_px,
+            feather_px=feather_px,
+        )
 
         prop_in_path = out_dir / f"prop_{name}_in.png"
         _atomic_save_png(crop_in, prop_in_path)
@@ -1653,7 +1765,6 @@ def run_mlx_worker(job_path: Path, out_result_path: Path) -> dict[str, Any]:
             "refined": str(prop_out_path),
         }
 
-        dilate_px = _require_odd_int(prop["dilate_px"], f"prop {name!r} dilate_px", minimum=1)
         box_margin = resolve_box_margin_px(
             int(prop["pad_px"]),
             dilate_px,
@@ -1666,7 +1777,7 @@ def run_mlx_worker(job_path: Path, out_result_path: Path) -> dict[str, Any]:
                 box,
                 prop_masks[name],
                 dilate_px=dilate_px,
-                feather_px=float(prop["feather_px"]),
+                feather_px=float(feather_px),
                 box_margin_px=box_margin,
             )
 

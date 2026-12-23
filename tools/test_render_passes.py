@@ -325,6 +325,78 @@ class RenderPassesTests(unittest.TestCase):
         with self.assertRaises(ValueError):
             render_passes.validate_props([".hidden"])
 
+    def test_parse_prop_specs_grouped_syntax_and_validation(self):
+        self.assertEqual(render_passes.parse_prop_specs(None), ())
+        self.assertEqual(render_passes.parse_prop_specs([]), ())
+        self.assertEqual(
+            render_passes.parse_prop_specs("Regnor shield"),
+            (("Regnor shield", ("Regnor shield",)),),
+        )
+        self.assertEqual(
+            render_passes.parse_prop_specs("Pipe=Bowl+Brass rim+Briar stem+Well"),
+            (("Pipe", ("Bowl", "Brass rim", "Briar stem", "Well")),),
+        )
+        self.assertEqual(
+            render_passes.parse_prop_specs("Regnor shield, Pipe=Bowl+Brass rim+bowl"),
+            (
+                ("Regnor shield", ("Regnor shield",)),
+                ("Pipe", ("Bowl", "Brass rim")),
+            ),
+        )
+        self.assertEqual(
+            render_passes.parse_prop_specs(["Regnor shield", "Pipe=Bowl+Stem"]),
+            (
+                ("Regnor shield", ("Regnor shield",)),
+                ("Pipe", ("Bowl", "Stem")),
+            ),
+        )
+        self.assertEqual(
+            render_passes.validate_props("Regnor shield, Pipe=Bowl+Brass rim+Briar stem+Well"),
+            ("Regnor shield", "Pipe"),
+        )
+
+        for bad in (
+            "Pipe=",
+            "=Bowl",
+            "Pipe=   ",
+            "Pipe=A++B",
+            "Pipe=+A",
+            "Pipe=A+",
+            "Pipe=A+../B",
+            "Pipe=A+B/C",
+            "Pipe=A+B\\C",
+            "Pipe=A+B\x00C",
+            "Pipe=A+B\nC",
+            "Pipe=A+B\rC",
+            "Pipe=A, pipe=B",
+            "Pipe=A, Pipe",
+            "Hat-Pipe=A, Hat_Pipe=B",
+            ".hidden=A",
+            "../evil=A",
+            ["Pipe=A", "pipe=B"],
+            [123],
+        ):
+            with self.subTest(bad=bad):
+                with self.assertRaises(ValueError):
+                    render_passes.parse_prop_specs(bad)  # type: ignore[arg-type]
+
+        with TemporaryDirectory() as tmp:
+            out = Path(tmp)
+            for name in ("lit.png", "depth.png", "lineart.png", "mask_Hero.png"):
+                (out / name).write_bytes(b"png")
+            mask_p = out / "mask_prop_Pipe.png"
+            mask_p.write_bytes(b"pipe-mask")
+            with self.assertRaisesRegex(ValueError, "clean prop name"):
+                render_passes.pass_receipt(
+                    blend_path=out / "s.blend",
+                    out_dir=out,
+                    actors=["Hero"],
+                    width=128,
+                    height=128,
+                    depth_span=(0.5, 4.0),
+                    prop_masks={"Pipe=Bowl": mask_p},
+                )
+
     @unittest.skipUnless(_HAS_BPY, "Blender bpy required for real pass export integration test")
     def test_blender_export_passes_metadata_and_lineart_exclude(self):
         import bpy
@@ -684,6 +756,106 @@ class RenderPassesTests(unittest.TestCase):
             self.assertGreater(int(right_removed.sum()), 20)
             # On left half (Hero_Body), black Freestyle lines remain intact
             self.assertGreater(int((line_excl[:, :55, 0] < 0.5).sum()), 20)
+
+    @unittest.skipUnless(_HAS_BPY, "Blender bpy required for grouped prop mask export test")
+    def test_blender_grouped_prop_spec_combines_parts_into_single_mask_and_bbox(self):
+        import bpy
+        import numpy as np
+
+        with TemporaryDirectory() as tmp:
+            root = Path(tmp)
+            blend_path = root / "grouped_prop.blend"
+
+            bpy.ops.wm.read_factory_settings(use_empty=True)
+            scene = bpy.context.scene
+
+            arm_data = bpy.data.armatures.new("MPFB_Hero_Arm")
+            arm_obj = bpy.data.objects.new("MPFB_Hero", arm_data)
+            scene.collection.objects.link(arm_obj)
+
+            # Actor body near center-top
+            bpy.ops.mesh.primitive_cube_add(size=0.45, location=(0.0, 0.0, 1.55))
+            body_obj = bpy.context.active_object
+            body_obj.name = "Hero_Body"
+            body_obj.parent = arm_obj
+
+            # Two separate prop parts on viewer's left and viewer's right (unparented to each other)
+            bpy.ops.mesh.primitive_cube_add(size=0.30, location=(-0.65, 0.0, 0.85))
+            part_a = bpy.context.active_object
+            part_a.name = "PartA_Bowl"
+            part_a.parent = arm_obj
+
+            bpy.ops.mesh.primitive_cube_add(size=0.30, location=(0.65, 0.0, 0.85))
+            part_b = bpy.context.active_object
+            part_b.name = "PartB_Stem"
+            part_b.parent = arm_obj
+
+            from mathutils import Vector
+
+            cam_data = bpy.data.cameras.new("Cam")
+            cam_obj = bpy.data.objects.new("Cam", cam_data)
+            scene.collection.objects.link(cam_obj)
+            cam_obj.location = (0.0, -3.2, 1.15)
+            look_dir = Vector((0.0, 0.0, 1.15)) - cam_obj.location
+            cam_obj.rotation_euler = look_dir.to_track_quat("-Z", "Y").to_euler()
+            scene.camera = cam_obj
+
+            light_data = bpy.data.lights.new("Key", type="SUN")
+            light_data.energy = 3.0
+            light_obj = bpy.data.objects.new("Key", light_data)
+            scene.collection.objects.link(light_obj)
+            light_obj.location = (0.0, -3.0, 3.0)
+
+            bpy.ops.wm.save_as_mainfile(filepath=str(blend_path))
+
+            out_dir = root / "passes_grouped"
+            buf = io.StringIO()
+            with patch("sys.stdout", buf):
+                rc = render_passes.cli(
+                    [
+                        "--blend",
+                        str(blend_path),
+                        "--out",
+                        str(out_dir),
+                        "--actors",
+                        "Hero",
+                        "--width",
+                        "128",
+                        "--height",
+                        "128",
+                        "--props",
+                        "Combo=PartA+PartB",
+                    ]
+                )
+            self.assertEqual(rc, 0)
+
+            receipt = json.loads((out_dir / "passes.json").read_text(encoding="utf-8"))
+            combo_mask_path = (out_dir / "mask_prop_Combo.png").resolve()
+            self.assertTrue(combo_mask_path.is_file())
+            self.assertEqual(receipt["prop_masks"], {"Combo": str(combo_mask_path)})
+            self.assertEqual(
+                receipt["sha256"]["prop_masks"]["Combo"],
+                hashlib.sha256(combo_mask_path.read_bytes()).hexdigest(),
+            )
+            bbox = receipt["prop_bboxes"]["Combo"]
+            self.assertIsNotNone(bbox)
+            assert bbox is not None
+            x0, y0, x1, y1 = bbox
+            # Bbox spans across both PartA (left) and PartB (right)
+            self.assertLess(x0, 45)
+            self.assertGreater(x1, 83)
+
+            img = bpy.data.images.load(str(combo_mask_path), check_existing=False)
+            try:
+                arr = np.flipud(
+                    np.array(img.pixels[:], dtype=np.float32).reshape(128, 128, 4)[:, :, :3]
+                )
+            finally:
+                bpy.data.images.remove(img)
+            # Both left (PartA) and right (PartB) halves contain white mask pixels; top Hero_Body has none
+            self.assertGreater(int((arr[:, :50, 0] > 0.5).sum()), 40)
+            self.assertGreater(int((arr[:, 78:, 0] > 0.5).sum()), 40)
+            self.assertEqual(int((arr[:35, :, 0] > 0.5).sum()), 0)
 
 
 if __name__ == "__main__":

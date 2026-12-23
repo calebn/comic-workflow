@@ -93,6 +93,7 @@ _ALLOWED_PROP_KEYS = frozenset(
         "dilate_px",
         "feather_px",
         "box_margin_px",
+        "init_source",
     }
 )
 
@@ -141,6 +142,7 @@ class ShotPropSpec:
     dilate_px: int = 9
     feather_px: float = 5.0
     box_margin_px: int | None = None
+    init_source: ink_panel.PropInitSource = "composite"
 
 
 @dataclass(frozen=True)
@@ -495,6 +497,11 @@ def _parse_shot_spec(raw: Mapping[str, Any]) -> ShotSpec:
         dilate_px = _require_non_bool_int(item.get("dilate_px", 9), f"{label}.dilate_px", minimum=1)
         if dilate_px % 2 == 0:
             raise ValueError(f"{label}.dilate_px must be an odd integer, got {dilate_px}")
+        init_source = ink_panel.validate_prop_init_source(
+            item.get("init_source", "composite"),
+            f"{label}.init_source",
+        )
+        default_guide_blend = 0.0 if init_source == "cel_inside_mask" else 0.25
 
         props.append(
             ShotPropSpec(
@@ -518,7 +525,7 @@ def _parse_shot_spec(raw: Mapping[str, Any]) -> ShotSpec:
                 size=size,
                 pad_px=_require_non_bool_int(item.get("pad_px", 28), f"{label}.pad_px", minimum=0),
                 guide_blend=_require_finite_float(
-                    item.get("guide_blend", 0.25),
+                    item.get("guide_blend", default_guide_blend),
                     f"{label}.guide_blend",
                     minimum=0.0,
                     maximum=1.0,
@@ -534,6 +541,7 @@ def _parse_shot_spec(raw: Mapping[str, Any]) -> ShotSpec:
                     if item.get("box_margin_px") is not None
                     else None
                 ),
+                init_source=init_source,
             )
         )
 
@@ -981,6 +989,7 @@ def compile_panel(
                 "dilate_px": prop.dilate_px,
                 "feather_px": prop.feather_px,
                 "box_margin_px": prop.box_margin_px,
+                "init_source": prop.init_source,
             }
         )
 

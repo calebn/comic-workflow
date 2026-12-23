@@ -86,8 +86,21 @@ def prop_mask_filename(prop: str) -> str:
     return f"mask_prop_{slug}.png"
 
 
-def validate_props(raw_props: str | Sequence[str] | None) -> tuple[str, ...]:
-    """Validate and normalize optional prop mesh substrings into an ordered tuple."""
+def _validate_prop_pattern(raw: Any, label: str) -> str:
+    if not isinstance(raw, str):
+        raise ValueError(f"{label} must be a string, got {type(raw).__name__}")
+    pat = raw.strip()
+    if not pat:
+        raise ValueError("Prop match patterns must be non-empty")
+    if "/" in pat or "\\" in pat or "\x00" in pat or "\n" in pat or "\r" in pat or ".." in pat:
+        raise ValueError(f"Unsafe prop match pattern: {pat!r}")
+    return pat
+
+
+def parse_prop_specs(
+    raw_props: str | Sequence[str] | None,
+) -> tuple[tuple[str, tuple[str, ...]], ...]:
+    """Parse plain or grouped (`Name=Pat1+Pat2`) prop specs into `(prop_name, patterns)` pairs."""
     if raw_props is None:
         return ()
     if isinstance(raw_props, str):
@@ -99,24 +112,48 @@ def validate_props(raw_props: str | Sequence[str] | None) -> tuple[str, ...]:
     else:
         raise ValueError("props must be None, a comma-separated string, or a sequence of names")
 
-    props: list[str] = []
+    specs: list[tuple[str, tuple[str, ...]]] = []
     seen_names: set[str] = set()
     seen_filenames: dict[str, str] = {}
-    for item in items:
-        prop = _validate_safe_name(item, "Prop")
-        folded = prop.casefold()
+    for idx, item in enumerate(items):
+        if not isinstance(item, str):
+            raise ValueError(f"Prop spec[{idx}] must be a string, got {type(item).__name__}")
+        if "=" in item:
+            raw_name, _, raw_patterns = item.partition("=")
+            prop_name = _validate_safe_name(raw_name, "Prop")
+            patterns_list: list[str] = []
+            seen_pats: set[str] = set()
+            for pat_idx, raw_pat in enumerate(raw_patterns.split("+")):
+                pat = _validate_prop_pattern(
+                    raw_pat, f"Prop {prop_name!r} pattern[{pat_idx}]"
+                )
+                folded_pat = pat.casefold()
+                if folded_pat not in seen_pats:
+                    seen_pats.add(folded_pat)
+                    patterns_list.append(pat)
+            patterns = tuple(patterns_list)
+        else:
+            prop_name = _validate_safe_name(item, "Prop")
+            patterns = (prop_name,)
+
+        folded = prop_name.casefold()
         if folded in seen_names:
-            raise ValueError(f"Duplicate prop name: {prop!r}")
-        filename = prop_mask_filename(prop)
+            raise ValueError(f"Duplicate prop name: {prop_name!r}")
+        filename = prop_mask_filename(prop_name)
         file_folded = filename.casefold()
         if file_folded in seen_filenames:
             raise ValueError(
-                f"Prop mask filename collision between {seen_filenames[file_folded]!r} and {prop!r}: {filename}"
+                f"Prop mask filename collision between {seen_filenames[file_folded]!r} and {prop_name!r}: {filename}"
             )
         seen_names.add(folded)
-        seen_filenames[file_folded] = prop
-        props.append(prop)
-    return tuple(props)
+        seen_filenames[file_folded] = prop_name
+        specs.append((prop_name, patterns))
+    return tuple(specs)
+
+
+def validate_props(raw_props: str | Sequence[str] | None) -> tuple[str, ...]:
+    """Validate and normalize optional prop specs into clean prop names."""
+    return tuple(prop_name for prop_name, _ in parse_prop_specs(raw_props))
 
 
 def _normalize_xy(vec: Any, label: str) -> tuple[float, float]:
@@ -298,7 +335,11 @@ def pass_receipt(
     if prop_masks is not None:
         if not isinstance(prop_masks, Mapping):
             raise ValueError("prop_masks must be a mapping")
-        clean_props = validate_props(list(prop_masks.keys()))
+        raw_prop_keys = list(prop_masks.keys())
+        for raw_key in raw_prop_keys:
+            if isinstance(raw_key, str) and "=" in raw_key:
+                raise ValueError(f"prop_masks key must be a clean prop name, got {raw_key!r}")
+        clean_props = validate_props(raw_prop_keys)
         if prop_bboxes is not None and not isinstance(prop_bboxes, Mapping):
             raise ValueError("prop_bboxes must be a mapping")
         resolved_prop_masks: dict[str, Path] = {}
@@ -401,7 +442,7 @@ def export_passes(
     clean_height = _require_non_bool_int(height, "height", minimum=1)
     explicit_span = validate_depth_span(depth_span) if depth_span is not None else None
     exclude_patterns = validate_lineart_exclude(lineart_exclude)
-    clean_props = validate_props(props)
+    prop_specs = parse_prop_specs(props)
 
     def emission_material(name: str, rgba: tuple[float, float, float, float]) -> Any:
         mat = bpy.data.materials.new(name)
@@ -633,13 +674,13 @@ def export_passes(
             }
 
         prop_bboxes: dict[str, list[int] | None] = {}
-        for prop in clean_props:
+        for prop_name, patterns in prop_specs:
             bounds = [float("inf"), float("inf"), float("-inf"), float("-inf")]
             found_pt = False
             for obj in scene.objects:
                 if obj.type != "MESH" or obj.hide_render:
                     continue
-                if not _matches_object_or_ancestor(obj, (prop,)):
+                if not _matches_object_or_ancestor(obj, patterns):
                     continue
                 eval_obj = obj.evaluated_get(depsgraph)
                 eval_mesh = eval_obj.to_mesh()
@@ -648,7 +689,7 @@ def export_passes(
                         found_pt = True
                 finally:
                     eval_obj.to_mesh_clear()
-            prop_bboxes[prop] = _clamp_pixel_bbox(bounds, found_pt)
+            prop_bboxes[prop_name] = _clamp_pixel_bbox(bounds, found_pt)
 
         return metadata, prop_bboxes
 
@@ -765,18 +806,18 @@ def export_passes(
         bpy.ops.render.render(write_still=True)
 
     prop_mask_paths: dict[str, Path] | None = None
-    if clean_props:
+    if prop_specs:
         prop_mask_paths = {}
-        for prop in clean_props:
+        for prop_name, patterns in prop_specs:
             for obj in mesh_owners:
-                matches_prop = not obj.hide_render and _matches_object_or_ancestor(obj, (prop,))
+                matches_prop = not obj.hide_render and _matches_object_or_ancestor(obj, patterns)
                 mat = white_mat if matches_prop else black_mat
                 obj.data.materials.clear()
                 obj.data.materials.append(mat)
-            mask_path = out_dir / prop_mask_filename(prop)
+            mask_path = out_dir / prop_mask_filename(prop_name)
             scene.render.filepath = str(mask_path)
             bpy.ops.render.render(write_still=True)
-            prop_mask_paths[prop] = mask_path
+            prop_mask_paths[prop_name] = mask_path
 
     receipt = pass_receipt(
         blend_path=blend_path,
@@ -818,12 +859,12 @@ def cli(argv: list[str] | None = None) -> int:
     parser.add_argument(
         "--props",
         default=None,
-        help="Comma-separated prop mesh name substrings to mask and project into passes.json",
+        help="Comma-separated prop substrings or Name=Pat1+Pat2 grouped specs to mask and project into passes.json",
     )
     args = parser.parse_args(argv)
     actors = validate_actors(args.actors)
     lineart_exclude = validate_lineart_exclude(args.lineart_exclude)
-    props = validate_props(args.props)
+    prop_specs = parse_prop_specs(args.props)
     receipt = export_passes(
         blend_path=args.blend,
         out_dir=args.out,
@@ -832,7 +873,7 @@ def cli(argv: list[str] | None = None) -> int:
         height=args.height,
         depth_span=args.depth_span,
         lineart_exclude=lineart_exclude or None,
-        props=props or None,
+        props=args.props if prop_specs else None,
     )
     print(json.dumps(receipt, indent=2))
     return 0
