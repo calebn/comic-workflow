@@ -3631,3 +3631,78 @@ class HeroRigsLookupAndHelperTests(unittest.TestCase):
                 self.assertAlmostEqual(min(p.y for p in overlap_pts), -0.1030, places=4)
             finally:
                 bpy.ops.wm.read_factory_settings(use_empty=True)
+
+    def test_hand_and_eye_clasp_and_rounded_beard_and_scarf_fringe_real_bpy(self):
+        try:
+            import bmesh
+            import bpy
+        except ModuleNotFoundError:
+            self.skipTest("bpy not installed in system python")
+
+        bpy.ops.wm.read_factory_settings(use_empty=True)
+        try:
+            col = bpy.context.scene.collection
+            arm_data = bpy.data.armatures.new("TestArm")
+            rig = bpy.data.objects.new("TestRig", arm_data)
+            col.objects.link(rig)
+            bpy.context.view_layer.objects.active = rig
+            bpy.ops.object.mode_set(mode="EDIT")
+            bone = arm_data.edit_bones.new("neck01")
+            bone.head = (0.0, 0.0, 1.50)
+            bone.tail = (0.0, 0.0, 1.60)
+            bpy.ops.object.mode_set(mode="OBJECT")
+
+            # 1. Hand-and-eye clasp: low splayed thumb on viewer-left (-X), mirror flips to +X
+            clasp = hero_rigs.build_hand_and_eye_clasp(
+                bpy, bmesh, name="ClaspTest", parent=rig, parent_bone="neck01",
+                location=(0.0, -0.15, 1.50), scale=1.0, collection=col, mirror_thumb=False,
+            )
+            pts = [clasp.matrix_world @ v.co for v in clasp.data.vertices]
+            min_x = min(p.x for p in pts)
+            max_x = max(p.x for p in pts)
+            self.assertLess(min_x, -0.050)  # splayed viewer-left thumb reaches past -0.05
+            self.assertGreater(max_x, 0.020)
+            self.assertLess(max_x, 0.035)   # no splayed thumb on viewer-right
+            self.assertEqual(len(clasp.data.materials), 4)
+            clasp_mir = hero_rigs.build_hand_and_eye_clasp(
+                bpy, bmesh, name="ClaspMir", scale=1.0, collection=col, mirror_thumb=True,
+            )
+            mpts = [clasp_mir.matrix_world @ v.co for v in clasp_mir.data.vertices]
+            self.assertGreater(max(p.x for p in mpts), 0.050)
+
+            # 2. Rounded beard widening lower V-tapered silhouette and lifting bottom center apex
+            bm = bmesh.new()
+            for z, hw in ((1.40, 0.02), (1.45, 0.05), (1.50, 0.08)):
+                for x in (-hw, 0.0, hw):
+                    bm.verts.new((x, -0.10, z))
+            beard = hero_rigs._create_bmesh_object("BeardTest", bm, col)
+            before_w = max(v.co.x for v in beard.data.vertices if abs(v.co.z - 1.45) < 0.005) - min(
+                v.co.x for v in beard.data.vertices if abs(v.co.z - 1.45) < 0.005
+            )
+            before_apex_z = min(v.co.z for v in beard.data.vertices if abs(v.co.x) < 0.005)
+            changed = hero_rigs.reshape_rounded_beard(bpy, beard, rig, lower_width_scale=1.30, chin_lift_m=0.015)
+            self.assertGreater(changed, 0)
+            after_w = max(v.co.x for v in beard.data.vertices if v.co.z < 1.47 and v.co.z > 1.43) - min(
+                v.co.x for v in beard.data.vertices if v.co.z < 1.47 and v.co.z > 1.43
+            )
+            after_apex_z = min(v.co.z for v in beard.data.vertices if abs(v.co.x) < 0.005)
+            self.assertGreater(after_w, before_w * 1.14)
+            self.assertGreater(after_apex_z, before_apex_z + 0.010)
+
+            # 3. Scarf fringe lowers trim verts below collar bottom rim when trim_rgba is present
+            plain = hero_rigs._build_scarf_mesh(
+                "ScarfPlain", rig, "neck01",
+                {"radius": 0.10, "tube_radius": 0.02, "tail_length": 0.0, "rgba": [0.5, 0.1, 0.1, 1.0]},
+                col,
+            )
+            trimmed = hero_rigs._build_scarf_mesh(
+                "ScarfTrimmed", rig, "neck01",
+                {"radius": 0.10, "tube_radius": 0.02, "tail_length": 0.0, "rgba": [0.5, 0.1, 0.1, 1.0], "trim_rgba": [0.9, 0.7, 0.1, 1.0]},
+                col,
+            )
+            self.assertLess(
+                min(v.co.z for v in trimmed.data.vertices),
+                min(v.co.z for v in plain.data.vertices) - 0.015,
+            )
+        finally:
+            bpy.ops.wm.read_factory_settings(use_empty=True)

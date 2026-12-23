@@ -2233,6 +2233,18 @@ class InkPanelTests(unittest.TestCase):
             self.assertTrue(np.all(arr_b[box_b[1], 100] == np.array([240, 30, 30], dtype=np.uint8)))
             self.assertTrue(np.all(arr_b[100, 100] == np.array([240, 30, 30], dtype=np.uint8)))
 
+    def test_square_head_box_from_bbox_pad_top_px(self):
+        # Without pad_top_px: symmetric pad around [704, 116, 985, 407]
+        sym = ink_panel.square_head_box_from_bbox((704, 116, 985, 407), 1024, 688, pad_px=28)
+        self.assertEqual(sym[1], 88)
+        # With pad_top_px=90: top expands upward to include tall horns/hats without clipping
+        tall = ink_panel.square_head_box_from_bbox(
+            (704, 116, 985, 407), 1024, 688, pad_px=28, pad_top_px=90
+        )
+        self.assertEqual(tall[1], 26)
+        self.assertEqual(tall[2] - tall[0], tall[3] - tall[1])
+        self.assertGreaterEqual(tall[3], 435)
+
 
 if __name__ == "__main__":
     unittest.main()

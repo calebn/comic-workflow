@@ -805,6 +805,33 @@ def export_passes(
         scene.render.filepath = str(out_dir / f"mask_{actor}.png")
         bpy.ops.render.render(write_still=True)
 
+    def _clear_lineart_under_mask(lineart_path: Path, exclude_mask_path: Path, threshold: float = 0.5) -> None:
+        """Erase background Freestyle strokes behind foreground meshes excluded from lineart."""
+        import numpy as np
+
+        line_img = bpy.data.images.load(str(lineart_path), check_existing=False)
+        mask_img = bpy.data.images.load(str(exclude_mask_path), check_existing=False)
+        tmp_out = lineart_path.parent / f".{lineart_path.name}.occl.tmp.png"
+        try:
+            w, h = int(line_img.size[0]), int(line_img.size[1])
+            line_px = np.array(line_img.pixels[:], dtype=np.float32).reshape(h, w, 4)
+            mask_px = np.array(mask_img.pixels[:], dtype=np.float32).reshape(h, w, 4)
+            occluded = mask_px[:, :, 0] > float(threshold)
+            if occluded.any():
+                line_px[occluded, 0] = 1.0
+                line_px[occluded, 1] = 1.0
+                line_px[occluded, 2] = 1.0
+                line_px[occluded, 3] = 1.0
+                line_img.pixels.foreach_set(line_px.ravel())
+                line_img.filepath_raw = str(tmp_out)
+                line_img.file_format = "PNG"
+                line_img.save()
+                os.replace(tmp_out, lineart_path)
+        finally:
+            tmp_out.unlink(missing_ok=True)
+            bpy.data.images.remove(line_img)
+            bpy.data.images.remove(mask_img)
+
     prop_mask_paths: dict[str, Path] | None = None
     if prop_specs:
         prop_mask_paths = {}
@@ -818,6 +845,20 @@ def export_passes(
             scene.render.filepath = str(mask_path)
             bpy.ops.render.render(write_still=True)
             prop_mask_paths[prop_name] = mask_path
+
+    if exclude_patterns:
+        for obj in mesh_owners:
+            matches_excl = not obj.hide_render and _matches_object_or_ancestor(obj, exclude_patterns)
+            mat = white_mat if matches_excl else black_mat
+            obj.data.materials.clear()
+            obj.data.materials.append(mat)
+        excl_mask_path = out_dir / ".lineart_exclude_mask.tmp.png"
+        try:
+            scene.render.filepath = str(excl_mask_path)
+            bpy.ops.render.render(write_still=True)
+            _clear_lineart_under_mask(out_dir / "lineart.png", excl_mask_path)
+        finally:
+            excl_mask_path.unlink(missing_ok=True)
 
     receipt = pass_receipt(
         blend_path=blend_path,

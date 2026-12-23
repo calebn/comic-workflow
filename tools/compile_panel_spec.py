@@ -89,6 +89,7 @@ _ALLOWED_ACTOR_KEYS = frozenset(
         "size",
         "head_fraction",
         "pad_px",
+        "pad_top_px",
         "guide_blend",
         "dilate_px",
         "feather_px",
@@ -140,6 +141,7 @@ class ShotActorSpec:
     size: int = 512
     head_fraction: float = 0.44
     pad_px: int = 28
+    pad_top_px: int | None = None
     guide_blend: float = 0.18
     dilate_px: int = 17
     feather_px: float = 8.0
@@ -474,6 +476,11 @@ def _parse_shot_spec(raw: Mapping[str, Any]) -> ShotSpec:
                     strictly_greater=True,
                 ),
                 pad_px=_require_non_bool_int(item.get("pad_px", 28), f"{label}.pad_px", minimum=0),
+                pad_top_px=(
+                    _require_non_bool_int(item["pad_top_px"], f"{label}.pad_top_px", minimum=0)
+                    if item.get("pad_top_px") is not None
+                    else None
+                ),
                 guide_blend=_require_finite_float(
                     item.get("guide_blend", 0.18),
                     f"{label}.guide_blend",
@@ -539,7 +546,10 @@ def _parse_shot_spec(raw: Mapping[str, Any]) -> ShotSpec:
         if init_source == "cel_inside_mask":
             default_style_scale = 1.0
             default_steps = 11
-            default_image_strength = 0.37
+            # mflux ZImage uses init_time_step = int(steps * image_strength), so 0.48 runs
+            # 6 balanced ink-stylization steps (range(5, 11)) that keep micro-prop geometry intact
+            # without pasting raw un-inked 3D cel pixels (0.58 / 5 steps looked sticker-like).
+            default_image_strength = 0.48
             default_guide_blend = 0.0
             default_dilate_px = 3
             default_feather_px = 1.5
@@ -1002,6 +1012,7 @@ def compile_panel(
                 "size": actor.size,
                 "head_fraction": actor.head_fraction,
                 "pad_px": actor.pad_px,
+                "pad_top_px": actor.pad_top_px,
                 "guide_blend": actor.guide_blend,
                 "dilate_px": actor.dilate_px,
                 "feather_px": actor.feather_px,
