@@ -735,6 +735,88 @@ class CompilePanelSpecTests(unittest.TestCase):
                     with self.assertRaisesRegex(ValueError, "Unknown key"):
                         compile_panel_spec.compile_panel(bad_shot, profiles, passes_path)
 
+    def test_prop_init_source_defaults_and_pass2_profile_overrides(self):
+        with TemporaryDirectory() as tmp:
+            root = Path(tmp)
+            passes_path = _write_passes_fixture(
+                root / "passes",
+                actors={"Regnor": {"camera_azimuth_deg": -38.0, "head_bbox": [80, 20, 140, 80]}},
+                prop_masks={
+                    "Regnor shield": "mask_prop_Regnor_shield.png",
+                    "Clasp": "mask_prop_Clasp.png",
+                },
+                prop_bboxes={
+                    "Regnor shield": [20, 40, 70, 120],
+                    "Clasp": [85, 90, 110, 115],
+                },
+            )
+            profiles = {
+                "Regnor": {
+                    "trigger": "regnor_char",
+                    "pass1_appearance": "broad warrior with clean-shaven jaw",
+                    "pass2_appearance": "warrior close-up with crooked nose and steel-blue eyes",
+                    "appearance": "tall warrior with crooked nose",
+                    "pass2_hair": "parted dark brown hair",
+                    "hair": "shoulder-length dark brown hair",
+                    "pass2_wardrobe": "high ivory cloak collar",
+                    "wardrobe": "ivory cloak and dark navy shield",
+                }
+            }
+            shot_spec = {
+                "panel_id": "S09-001",
+                "scene_setting": "moonlit alley",
+                "actors": [{"name": "Regnor"}],
+                "props": [
+                    {
+                        "name": "Regnor shield",
+                        "prompt": "round dark navy shield with brass rim",
+                        "init_source": "cel_inside_mask",
+                    },
+                    {
+                        "name": "Clasp",
+                        "prompt": "brass eye clasp on cloak",
+                    },
+                    {
+                        "name": "Regnor shield",
+                    },
+                ],
+            }
+            # Remove duplicate third entry before valid compile check
+            valid_shot = json.loads(json.dumps(shot_spec))
+            valid_shot["props"] = valid_shot["props"][:2]
+
+            ink_spec, _ = compile_panel_spec.compile_panel(valid_shot, profiles, passes_path)
+            p1_prompt = ink_spec["pass1"]["prompt"]
+            p2_prompt = ink_spec["actors"][0]["prompt"]
+            self.assertIn("broad warrior with clean-shaven jaw", p1_prompt)
+            self.assertNotIn("steel-blue eyes", p1_prompt)
+            self.assertIn("warrior close-up with crooked nose and steel-blue eyes", p2_prompt)
+            self.assertIn("parted dark brown hair", p2_prompt)
+            self.assertIn("high ivory cloak collar", p2_prompt)
+            self.assertNotIn("dark navy shield", p2_prompt)
+
+            # init_source == "cel_inside_mask" defaults guide_blend to 0.0 when omitted; "composite" keeps 0.25
+            shield_prop, clasp_prop = ink_spec["props"]
+            self.assertEqual(shield_prop["init_source"], "cel_inside_mask")
+            self.assertEqual(shield_prop["guide_blend"], 0.0)
+            self.assertEqual(clasp_prop["init_source"], "composite")
+            self.assertEqual(clasp_prop["guide_blend"], 0.25)
+
+            # Explicit guide_blend overrides the 0.0 default for cel_inside_mask
+            explicit_blend_shot = json.loads(json.dumps(valid_shot))
+            explicit_blend_shot["props"][0]["guide_blend"] = 0.12
+            ink_explicit, _ = compile_panel_spec.compile_panel(
+                explicit_blend_shot, profiles, passes_path
+            )
+            self.assertEqual(ink_explicit["props"][0]["guide_blend"], 0.12)
+
+            # Invalid init_source rejected strictly
+            for bad_source in ("cel", "pass2", "", None, True, 5):
+                bad_shot = json.loads(json.dumps(valid_shot))
+                bad_shot["props"][0]["init_source"] = bad_source
+                with self.assertRaisesRegex(ValueError, "init_source"):
+                    compile_panel_spec.compile_panel(bad_shot, profiles, passes_path)
+
 
 if __name__ == "__main__":
     unittest.main()

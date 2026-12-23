@@ -225,42 +225,76 @@ def compose_character_prompt(
     )
     if hood_state == "raised":
         if clean_pass == "pass1":
-            raw_appearance = (
-                profile.get("pass1_raised_hood_appearance")
-                or profile.get("raised_hood_appearance")
-                or profile.get("pass1_appearance")
-                or profile.get("appearance")
-                or profile.get("identity")
-                or profile.get("face")
-                or profile.get("description")
+            appearance_keys: tuple[str, ...] = (
+                "pass1_raised_hood_appearance",
+                "raised_hood_appearance",
+                "pass1_appearance",
+                "appearance",
+                "identity",
+                "face",
+                "description",
             )
-        else:
-            raw_appearance = (
-                profile.get("raised_hood_appearance")
-                or profile.get("appearance")
-                or profile.get("identity")
-                or profile.get("face")
-                or profile.get("description")
+            hair_keys: tuple[str, ...] = ("raised_hood_hair", "hair")
+        elif clean_pass == "pass2":
+            appearance_keys = (
+                "pass2_raised_hood_appearance",
+                "raised_hood_appearance",
+                "pass2_appearance",
+                "appearance",
+                "identity",
+                "face",
+                "description",
             )
-        if "raised_hood_hair" in profile and profile["raised_hood_hair"] is not None:
-            raw_hair = profile["raised_hood_hair"]
+            hair_keys = ("pass2_raised_hood_hair", "raised_hood_hair", "pass2_hair", "hair")
         else:
-            raw_hair = profile.get("hair")
+            appearance_keys = (
+                "raised_hood_appearance",
+                "appearance",
+                "identity",
+                "face",
+                "description",
+            )
+            hair_keys = ("raised_hood_hair", "hair")
     else:
-        raw_appearance = (
-            (profile.get("pass1_appearance") if clean_pass == "pass1" else None)
-            or profile.get("appearance")
-            or profile.get("identity")
-            or profile.get("face")
-            or profile.get("description")
-        )
-        raw_hair = profile.get("hair")
-    raw_wardrobe = (
-        (profile.get("pass1_wardrobe") if clean_pass == "pass1" else None)
-        or profile.get("wardrobe")
-        or profile.get("costume")
-        or profile.get("outfit")
+        if clean_pass == "pass1":
+            appearance_keys = (
+                "pass1_appearance",
+                "appearance",
+                "identity",
+                "face",
+                "description",
+            )
+            hair_keys = ("hair",)
+        elif clean_pass == "pass2":
+            appearance_keys = (
+                "pass2_appearance",
+                "appearance",
+                "identity",
+                "face",
+                "description",
+            )
+            hair_keys = ("pass2_hair", "hair")
+        else:
+            appearance_keys = ("appearance", "identity", "face", "description")
+            hair_keys = ("hair",)
+
+    raw_appearance = next(
+        (profile[key] for key in appearance_keys if profile.get(key)),
+        None,
     )
+    raw_hair = next(
+        (profile[key] for key in hair_keys if key in profile and profile[key] is not None),
+        None,
+    )
+    if clean_pass == "pass2" and "pass2_wardrobe" in profile and profile["pass2_wardrobe"] is not None:
+        raw_wardrobe = profile["pass2_wardrobe"]
+    else:
+        raw_wardrobe = (
+            (profile.get("pass1_wardrobe") if clean_pass == "pass1" else None)
+            or profile.get("wardrobe")
+            or profile.get("costume")
+            or profile.get("outfit")
+        )
 
     segments: list[str] = []
     for raw_seg, seg_label in (

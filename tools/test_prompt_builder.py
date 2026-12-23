@@ -529,6 +529,156 @@ class PromptBuilderTests(unittest.TestCase):
         self.assertNotIn("pointed elf ears", fallback_p1)
         self.assertNotIn("loose silver hair", fallback_p1)
 
+    def test_pass2_overrides_and_raised_hood_fallback_chain(self):
+        regnor = {
+            "trigger": "regnor_char",
+            "pass1_appearance": "broad-shouldered warrior with clean-shaven jaw",
+            "pass2_appearance": "weathered warrior face with crooked nose and steel-blue eyes",
+            "appearance": "tall warrior with crooked nose, steel-blue eyes, and broad chest",
+            "pass2_hair": "neatly parted dark brown hair",
+            "hair": "shoulder-length dark brown hair over collar",
+            "pass2_wardrobe": "high ivory cloak collar",
+            "wardrobe": "ivory cloak over chainmail hauberk and dark navy shield",
+        }
+        p2 = prompt_builder.compose_character_prompt(
+            regnor,
+            angle_label="three-quarter close-up",
+            camera_azimuth_deg=-38.0,
+            prompt_pass="pass2",
+        )
+        self.assertIn("regnor_char", p2)
+        self.assertIn("weathered warrior face with crooked nose and steel-blue eyes", p2)
+        self.assertIn("neatly parted dark brown hair", p2)
+        self.assertIn("high ivory cloak collar", p2)
+        self.assertNotIn("broad chest", p2)
+        self.assertNotIn("shoulder-length", p2)
+        self.assertNotIn("chainmail hauberk", p2)
+
+        # pass1 and full remain 100% backwards compatible and ignore pass2_* keys
+        p1 = prompt_builder.compose_character_prompt(
+            regnor,
+            angle_label="three-quarter bust",
+            camera_azimuth_deg=-38.0,
+            prompt_pass="pass1",
+        )
+        self.assertIn("broad-shouldered warrior with clean-shaven jaw", p1)
+        self.assertIn("shoulder-length dark brown hair over collar", p1)
+        self.assertIn("ivory cloak over chainmail hauberk", p1)
+        self.assertNotIn("weathered warrior face", p1)
+        self.assertNotIn("high ivory cloak collar", p1)
+
+        full = prompt_builder.compose_character_prompt(
+            regnor,
+            angle_label="three-quarter bust",
+            camera_azimuth_deg=-38.0,
+            prompt_pass="full",
+        )
+        self.assertIn("tall warrior with crooked nose", full)
+        self.assertIn("shoulder-length dark brown hair over collar", full)
+        self.assertIn("ivory cloak over chainmail hauberk", full)
+        self.assertNotIn("high ivory cloak collar", full)
+
+        # Explicit empty string on pass2_hair / pass2_wardrobe suppresses them in pass2
+        suppressed = {
+            "appearance": "scarred tiefling",
+            "hair": "long silver hair",
+            "pass2_hair": "",
+            "wardrobe": "heavy fur coat and boots",
+            "pass2_wardrobe": "",
+        }
+        p2_suppressed = prompt_builder.compose_character_prompt(
+            suppressed,
+            angle_label="front close-up",
+            camera_azimuth_deg=0.0,
+            prompt_pass="pass2",
+        )
+        self.assertNotIn("silver hair", p2_suppressed)
+        self.assertNotIn("heavy fur coat", p2_suppressed)
+
+        # Raised hood fallback chain in pass2:
+        # pass2_raised_hood_appearance -> raised_hood_appearance -> pass2_appearance -> appearance
+        # pass2_raised_hood_hair -> raised_hood_hair -> pass2_hair -> hair
+        hood_full = {
+            "pass1_raised_hood_appearance": "p1 hooded ranger",
+            "pass2_raised_hood_appearance": "p2 hooded ranger close-up",
+            "raised_hood_appearance": "shared hooded ranger",
+            "pass2_appearance": "p2 bareheaded ranger",
+            "appearance": "base bareheaded ranger",
+            "pass2_raised_hood_hair": "p2 hood framing curls",
+            "raised_hood_hair": "shared hood curls",
+            "pass2_hair": "p2 bareheaded hair",
+            "hair": "base bareheaded hair",
+        }
+        out_top = prompt_builder.compose_character_prompt(
+            hood_full,
+            angle_label="three-quarter close-up",
+            camera_azimuth_deg=38.0,
+            hood_state="raised",
+            prompt_pass="pass2",
+        )
+        self.assertIn("p2 hooded ranger close-up", out_top)
+        self.assertIn("p2 hood framing curls", out_top)
+        self.assertNotIn("shared hooded ranger", out_top)
+        self.assertNotIn("shared hood curls", out_top)
+
+        # pass1 and full ignore pass2_raised_hood_* overrides
+        out_p1 = prompt_builder.compose_character_prompt(
+            hood_full,
+            angle_label="three-quarter bust",
+            camera_azimuth_deg=38.0,
+            hood_state="raised",
+            prompt_pass="pass1",
+        )
+        self.assertIn("p1 hooded ranger", out_p1)
+        self.assertIn("shared hood curls", out_p1)
+        self.assertNotIn("p2 hooded ranger", out_p1)
+
+        out_full = prompt_builder.compose_character_prompt(
+            hood_full,
+            angle_label="three-quarter bust",
+            camera_azimuth_deg=38.0,
+            hood_state="raised",
+            prompt_pass="full",
+        )
+        self.assertIn("shared hooded ranger", out_full)
+        self.assertIn("shared hood curls", out_full)
+        self.assertNotIn("p2 hooded ranger", out_full)
+
+        # Fallback step 2: raised_hood_appearance / raised_hood_hair (including "")
+        hood_step2 = dict(hood_full)
+        del hood_step2["pass2_raised_hood_appearance"]
+        hood_step2["pass2_raised_hood_hair"] = None
+        hood_step2["raised_hood_hair"] = ""
+        out_step2 = prompt_builder.compose_character_prompt(
+            hood_step2,
+            angle_label="three-quarter close-up",
+            camera_azimuth_deg=38.0,
+            hood_state="raised",
+            prompt_pass="pass2",
+        )
+        self.assertIn("shared hooded ranger", out_step2)
+        self.assertNotIn("curls", out_step2)
+        self.assertNotIn("bareheaded hair", out_step2)
+
+        # Fallback step 3: pass2_appearance / pass2_hair when raised_hood_* absent
+        hood_step3 = {
+            "pass2_appearance": "p2 sharp face",
+            "appearance": "base face",
+            "pass2_hair": "p2 neat bangs",
+            "hair": "base long hair",
+        }
+        out_step3 = prompt_builder.compose_character_prompt(
+            hood_step3,
+            angle_label="front close-up",
+            camera_azimuth_deg=0.0,
+            hood_state="raised",
+            prompt_pass="pass2",
+        )
+        self.assertIn("p2 sharp face", out_step3)
+        self.assertIn("p2 neat bangs", out_step3)
+        self.assertNotIn("base face", out_step3)
+        self.assertNotIn("base long hair", out_step3)
+
 
 if __name__ == "__main__":
     unittest.main()

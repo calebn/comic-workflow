@@ -1584,6 +1584,286 @@ class InkPanelTests(unittest.TestCase):
             self.assertIn("Plume", res["props"])
             self.assertIn("Plume", res["timings"]["props"])
 
+    def test_prop_init_source_validation_and_defaults(self):
+        with TemporaryDirectory() as tmp:
+            root = Path(tmp)
+            passes_dir = root / "passes"
+            passes_dir.mkdir()
+            png = _make_png(128, 128)
+            (passes_dir / "lit.png").write_bytes(png)
+            (passes_dir / "lineart.png").write_bytes(png)
+            (passes_dir / "mask_Hero.png").write_bytes(png)
+            (passes_dir / "mask_prop_Cog.png").write_bytes(png)
+            (passes_dir / "passes.json").write_text(
+                json.dumps(
+                    {
+                        "width": 128,
+                        "height": 128,
+                        "lit": "lit.png",
+                        "lineart": "lineart.png",
+                        "masks": {"Hero": "mask_Hero.png"},
+                        "prop_masks": {"Cog": "mask_prop_Cog.png"},
+                    }
+                ),
+                encoding="utf-8",
+            )
+            base_spec = {
+                "schema_version": 1,
+                "passes_manifest": "passes/passes.json",
+                "pass1": {"prompt": "tmr_e5_ink, workshop panel"},
+                "actors": [{"name": "Hero", "prompt": "tinkerer portrait"}],
+                "props": [{"name": "Cog", "prompt": "brass strap cog"}],
+            }
+
+            default_spec = ink_panel.validate_panel_spec(base_spec, base_dir=root)
+            self.assertEqual(default_spec.props[0].init_source, "composite")
+            self.assertEqual(default_spec.props[0].guide_blend, 0.25)
+
+            cel_spec_raw = json.loads(json.dumps(base_spec))
+            cel_spec_raw["props"][0]["init_source"] = "cel_inside_mask"
+            cel_spec = ink_panel.validate_panel_spec(cel_spec_raw, base_dir=root)
+            self.assertEqual(cel_spec.props[0].init_source, "cel_inside_mask")
+            self.assertEqual(cel_spec.props[0].guide_blend, 0.0)
+
+            manifest = ink_panel.verify_mflux_manifest_no_bake(REAL_MFLUX_MANIFEST)
+            job_payload = ink_panel._spec_to_job_payload(
+                cel_spec, manifest=manifest, out_dir=root / "out", prepare_only=False
+            )
+            self.assertEqual(job_payload["props"][0]["init_source"], "cel_inside_mask")
+
+            for bad_source in ("cel", "pass1", "", None, True, 42):
+                bad_raw = json.loads(json.dumps(base_spec))
+                bad_raw["props"][0]["init_source"] = bad_source
+                with self.assertRaisesRegex(ValueError, "init_source"):
+                    ink_panel.validate_panel_spec(bad_raw, base_dir=root)
+
+    @unittest.skipUnless(HAS_PIL_NUMPY, "PIL and numpy required for image math tests")
+    def test_build_prop_pass3_input_composite_vs_cel_inside_mask(self):
+        with TemporaryDirectory() as tmp:
+            mask_path = Path(tmp) / "mask_prop_Cog.png"
+            comp_img = Image.new("RGB", (128, 128), (30, 50, 180))
+            cel_img = Image.new("RGB", (128, 128), (220, 160, 40))
+
+            # Draw drifted red ghost inside prop area on comp_img (center of box)
+            comp_arr = np.asarray(comp_img).copy()
+            comp_arr[48:80, 48:80] = (240, 20, 20)
+            comp_img = Image.fromarray(comp_arr, mode="RGB")
+
+            # Mask covers [48:80, 48:80] inside box (24, 24, 104, 104)
+            mask_arr = np.zeros((128, 128), dtype=np.uint8)
+            mask_arr[48:80, 48:80] = 255
+            Image.fromarray(mask_arr, mode="L").save(mask_path)
+            box = (24, 24, 104, 104)
+
+            # 1. composite mode preserves drifted comp_img inside prop and blends full crop when guide_blend > 0
+            out_comp = ink_panel.build_prop_pass3_input(
+                comp_img,
+                cel_img,
+                box,
+                mask_path,
+                80,
+                init_source="composite",
+                guide_blend=0.0,
+            )
+            out_comp_arr = np.asarray(out_comp)
+            self.assertTrue(np.all(out_comp_arr[40, 40] == np.array([240, 20, 20], dtype=np.uint8)))
+            self.assertTrue(np.all(out_comp_arr[4, 4] == np.array([30, 50, 180], dtype=np.uint8)))
+
+            out_comp_blend = ink_panel.build_prop_pass3_input(
+                comp_img,
+                cel_img,
+                box,
+                mask_path,
+                80,
+                init_source="composite",
+                guide_blend=0.25,
+            )
+            blend_corner = np.asarray(out_comp_blend)[4, 4]
+            self.assertLessEqual(
+                int(np.max(np.abs(blend_corner.astype(int) - np.array([78, 78, 145])))),
+                1,
+            )
+
+            # 2. cel_inside_mask replaces drifted ghost inside mask with cel_img while keeping surroundings intact
+            out_cel = ink_panel.build_prop_pass3_input(
+                comp_img,
+                cel_img,
+                box,
+                mask_path,
+                80,
+                init_source="cel_inside_mask",
+                guide_blend=0.0,
+                dilate_px=9,
+                feather_px=5.0,
+            )
+            out_cel_arr = np.asarray(out_cel)
+            # Core inside mask [24..56 in 80x80 crop] is pure cel_img (220, 160, 40)
+            self.assertTrue(np.all(out_cel_arr[40, 40] == np.array([220, 160, 40], dtype=np.uint8)))
+            # Corners well outside dilated+feathered mask stay pure comp_img (30, 50, 180)
+            self.assertTrue(np.all(out_cel_arr[4, 4] == np.array([30, 50, 180], dtype=np.uint8)))
+            self.assertTrue(np.all(out_cel_arr[75, 75] == np.array([30, 50, 180], dtype=np.uint8)))
+
+            # 3. cel_inside_mask + optional guide_blend > 0 blends cel_img gently on outer region too
+            out_cel_blend = ink_panel.build_prop_pass3_input(
+                comp_img,
+                cel_img,
+                box,
+                mask_path,
+                80,
+                init_source="cel_inside_mask",
+                guide_blend=0.20,
+                dilate_px=9,
+                feather_px=5.0,
+            )
+            out_cel_blend_arr = np.asarray(out_cel_blend)
+            self.assertTrue(
+                np.all(out_cel_blend_arr[40, 40] == np.array([220, 160, 40], dtype=np.uint8))
+            )
+            self.assertLessEqual(
+                int(np.max(np.abs(out_cel_blend_arr[4, 4].astype(int) - np.array([68, 72, 152])))),
+                1,
+            )
+
+            with self.assertRaisesRegex(ValueError, "init_source"):
+                ink_panel.build_prop_pass3_input(
+                    comp_img, cel_img, box, mask_path, 80, init_source="invalid"  # type: ignore[arg-type]
+                )
+
+    @unittest.skipUnless(HAS_PIL_NUMPY, "PIL and numpy required for image math tests")
+    def test_worker_pass3_cel_inside_mask_replaces_drifted_prop_in_input_crop(self):
+        class FakeGenerated:
+            def __init__(self, img: Image.Image) -> None:
+                self.image = img
+
+            def save(self, path: str | Path, export_json_metadata: bool = False, overwrite: bool = False) -> None:
+                self.image.save(Path(path), format="PNG")
+
+        class FakeZImage:
+            def __init__(self, **kwargs):
+                pass
+
+            def generate_image(self, **kwargs):
+                w = int(kwargs["width"])
+                h = int(kwargs["height"])
+                prompt = str(kwargs["prompt"])
+                if "brass cog" in prompt:
+                    return FakeGenerated(Image.new("RGB", (w, h), (240, 200, 40)))
+                if "tinkerer" in prompt:
+                    return FakeGenerated(Image.new("RGB", (w, h), (40, 80, 220)))
+                return FakeGenerated(Image.new("RGB", (w, h), (140, 120, 100)))
+
+        with TemporaryDirectory() as tmp:
+            root = Path(tmp)
+            passes_dir = root / "passes"
+            passes_dir.mkdir()
+            # Bright green lit color so cel_guide differs sharply from Pass 2 blue (40, 80, 220)
+            Image.new("RGB", (256, 256), (30, 190, 90)).save(passes_dir / "lit.png")
+            Image.new("L", (256, 256), 255).save(passes_dir / "lineart.png")
+
+            actor_mask = np.zeros((256, 256), dtype=np.uint8)
+            actor_mask[20:220, 20:220] = 255
+            Image.fromarray(actor_mask, mode="L").save(passes_dir / "mask_Garrik.png")
+
+            prop_mask = np.zeros((256, 256), dtype=np.uint8)
+            prop_mask[110:146, 110:146] = 255
+            Image.fromarray(prop_mask, mode="L").save(passes_dir / "mask_prop_Cog.png")
+
+            (passes_dir / "passes.json").write_text(
+                json.dumps(
+                    {
+                        "width": 256,
+                        "height": 256,
+                        "lit": "lit.png",
+                        "lineart": "lineart.png",
+                        "masks": {"Garrik": "mask_Garrik.png"},
+                        "actors": {"Garrik": {"head_bbox": [20, 20, 220, 220]}},
+                        "prop_masks": {"Cog": "mask_prop_Cog.png"},
+                        "prop_bboxes": {"Cog": [110, 110, 146, 146]},
+                    }
+                ),
+                encoding="utf-8",
+            )
+            style_lora = root / "style.safetensors"
+            style_lora.write_bytes(b"style")
+
+            spec = ink_panel.validate_panel_spec(
+                {
+                    "schema_version": 1,
+                    "passes_manifest": "passes/passes.json",
+                    "style_lora": {"path": "style.safetensors", "scale": 1.0},
+                    "pass1": {"prompt": "tmr_e5_ink, workshop"},
+                    "actors": [{"name": "Garrik", "prompt": "tinkerer portrait", "size": 128}],
+                    "props": [
+                        {
+                            "name": "Cog",
+                            "prompt": "brass cog on strap",
+                            "init_source": "cel_inside_mask",
+                            "pad_px": 28,
+                            "dilate_px": 7,
+                            "feather_px": 4.0,
+                            "size": 96,
+                        }
+                    ],
+                },
+                base_dir=root,
+            )
+            self.assertEqual(spec.props[0].guide_blend, 0.0)
+            manifest = ink_panel.verify_mflux_manifest_no_bake(REAL_MFLUX_MANIFEST)
+            out_dir = root / "out"
+            out_dir.mkdir()
+            job_path = out_dir / "job.json"
+            res_path = out_dir / "res.json"
+            job_path.write_text(
+                json.dumps(
+                    ink_panel._spec_to_job_payload(
+                        spec, manifest=manifest, out_dir=out_dir, prepare_only=False
+                    )
+                ),
+                encoding="utf-8",
+            )
+
+            import types
+
+            fake_z_mod = types.ModuleType("mflux.models.z_image.variants.z_image")
+            fake_z_mod.ZImage = FakeZImage
+            fake_mc_mod = types.ModuleType("mflux.models.common.config.model_config")
+
+            class FakeModelConfig:
+                @staticmethod
+                def z_image_turbo():
+                    return "turbo"
+
+            fake_mc_mod.ModelConfig = FakeModelConfig
+
+            with patch.dict(
+                sys.modules,
+                {
+                    "mflux": types.ModuleType("mflux"),
+                    "mflux.models": types.ModuleType("mflux.models"),
+                    "mflux.models.common": types.ModuleType("mflux.models.common"),
+                    "mflux.models.common.config": types.ModuleType("mflux.models.common.config"),
+                    "mflux.models.common.config.model_config": fake_mc_mod,
+                    "mflux.models.z_image": types.ModuleType("mflux.models.z_image"),
+                    "mflux.models.z_image.variants": types.ModuleType("mflux.models.z_image.variants"),
+                    "mflux.models.z_image.variants.z_image": fake_z_mod,
+                },
+            ):
+                res = ink_panel.run_mlx_worker(job_path, res_path)
+
+            pbox = tuple(res["prop_boxes"]["Cog"])
+            cel_crop = np.asarray(
+                Image.open(out_dir / "cel_guide.png").convert("RGB").crop(pbox).resize((96, 96), Image.Resampling.LANCZOS),
+                dtype=np.uint8,
+            )
+            prop_in_arr = np.asarray(
+                Image.open(out_dir / "prop_Cog_in.png").convert("RGB"), dtype=np.uint8
+            )
+            # Center inside prop mask matches cel_guide (NOT Pass 2 blue)
+            self.assertTrue(np.all(prop_in_arr[48, 48] == cel_crop[48, 48]))
+            self.assertNotEqual(tuple(int(v) for v in prop_in_arr[48, 48]), (40, 80, 220))
+            # Outer margin outside prop mask stays pure Pass 2 blue (40, 80, 220)
+            self.assertTrue(np.all(prop_in_arr[4, 4] == np.array([40, 80, 220], dtype=np.uint8)))
+
 
 if __name__ == "__main__":
     unittest.main()
