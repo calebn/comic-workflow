@@ -15,11 +15,11 @@ from typing import Any
 try:
     from . import ink_panel
     from . import prompt_builder
-    from .prompt_builder import HoodState
+    from .prompt_builder import HoodState, validate_prop_prompt
 except ImportError:
     import ink_panel
     import prompt_builder
-    from prompt_builder import HoodState
+    from prompt_builder import HoodState, validate_prop_prompt
 
 POP_B_CEL_GUIDE: dict[str, Any] = {
     "median_size": 3,
@@ -40,6 +40,7 @@ _ALLOWED_SHOT_SPEC_KEYS = frozenset(
         "style_lora",
         "scene_has_candle",
         "allow_negative_phrases",
+        "allow_macro_triggers",
         "pass1",
         "cel_guide",
         "actors",
@@ -68,6 +69,7 @@ _ALLOWED_ACTOR_KEYS = frozenset(
         "size",
         "head_fraction",
         "pad_px",
+        "min_crop_px",
         "guide_blend",
         "dilate_px",
         "feather_px",
@@ -89,6 +91,7 @@ _ALLOWED_PROP_KEYS = frozenset(
         "steps",
         "size",
         "pad_px",
+        "min_crop_px",
         "guide_blend",
         "dilate_px",
         "feather_px",
@@ -137,7 +140,8 @@ class ShotPropSpec:
     image_strength: float = 0.38
     steps: int = 9
     size: int = 512
-    pad_px: int = 28
+    pad_px: int | None = None
+    min_crop_px: int | None = None
     guide_blend: float = 0.25
     dilate_px: int = 9
     feather_px: float = 5.0
@@ -154,6 +158,7 @@ class ShotSpec:
     style_lora: dict[str, Any] | None = None
     scene_has_candle: bool = False
     allow_negative_phrases: bool = False
+    allow_macro_triggers: bool = False
     pass1_seed: int = 42
     pass1_image_strength: float = 0.27
     pass1_steps: int = 10
@@ -331,6 +336,9 @@ def _parse_shot_spec(raw: Mapping[str, Any]) -> ShotSpec:
     allow_negative_phrases = _require_bool(
         root.get("allow_negative_phrases", False), "shot_spec.allow_negative_phrases"
     )
+    allow_macro_triggers = _require_bool(
+        root.get("allow_macro_triggers", False), "shot_spec.allow_macro_triggers"
+    )
 
     raw_pass1 = root.get("pass1")
     if raw_pass1 is None:
@@ -494,14 +502,30 @@ def _parse_shot_spec(raw: Mapping[str, Any]) -> ShotSpec:
         size = _require_non_bool_int(item.get("size", 512), f"{label}.size", minimum=16)
         if size % 16 != 0:
             raise ValueError(f"{label}.size must be a multiple of 16, got {size}")
-        dilate_px = _require_non_bool_int(item.get("dilate_px", 9), f"{label}.dilate_px", minimum=1)
-        if dilate_px % 2 == 0:
-            raise ValueError(f"{label}.dilate_px must be an odd integer, got {dilate_px}")
         init_source = ink_panel.validate_prop_init_source(
             item.get("init_source", "composite"),
             f"{label}.init_source",
         )
-        default_guide_blend = 0.0 if init_source == "cel_inside_mask" else 0.25
+        if init_source == "cel_inside_mask":
+            default_style_scale = 1.0
+            default_steps = 11
+            default_image_strength = 0.37
+            default_guide_blend = 0.0
+            default_dilate_px = 3
+            default_feather_px = 1.5
+        else:
+            default_style_scale = 0.50
+            default_steps = 9
+            default_image_strength = 0.38
+            default_guide_blend = 0.25
+            default_dilate_px = 9
+            default_feather_px = 5.0
+
+        dilate_px = _require_non_bool_int(
+            item.get("dilate_px", default_dilate_px), f"{label}.dilate_px", minimum=1
+        )
+        if dilate_px % 2 == 0:
+            raise ValueError(f"{label}.dilate_px must be an odd integer, got {dilate_px}")
 
         props.append(
             ShotPropSpec(
@@ -510,20 +534,33 @@ def _parse_shot_spec(raw: Mapping[str, Any]) -> ShotSpec:
                 character_lora_owner=owner,
                 lora_scale=lora_scale,
                 style_scale=_require_finite_float(
-                    item.get("style_scale", 0.50), f"{label}.style_scale", minimum=0.0
+                    item.get("style_scale", default_style_scale),
+                    f"{label}.style_scale",
+                    minimum=0.0,
                 ),
                 seed=_require_non_bool_int(item.get("seed", 42), f"{label}.seed", minimum=0),
                 image_strength=_require_finite_float(
-                    item.get("image_strength", 0.38),
+                    item.get("image_strength", default_image_strength),
                     f"{label}.image_strength",
                     minimum=0.0,
                     maximum=1.0,
                     strictly_greater=True,
                     strictly_less=True,
                 ),
-                steps=_require_non_bool_int(item.get("steps", 9), f"{label}.steps", minimum=1),
+                steps=_require_non_bool_int(
+                    item.get("steps", default_steps), f"{label}.steps", minimum=1
+                ),
                 size=size,
-                pad_px=_require_non_bool_int(item.get("pad_px", 28), f"{label}.pad_px", minimum=0),
+                pad_px=(
+                    _require_non_bool_int(item["pad_px"], f"{label}.pad_px", minimum=0)
+                    if item.get("pad_px") is not None
+                    else None
+                ),
+                min_crop_px=(
+                    _require_non_bool_int(item["min_crop_px"], f"{label}.min_crop_px", minimum=0)
+                    if item.get("min_crop_px") is not None
+                    else None
+                ),
                 guide_blend=_require_finite_float(
                     item.get("guide_blend", default_guide_blend),
                     f"{label}.guide_blend",
@@ -532,7 +569,9 @@ def _parse_shot_spec(raw: Mapping[str, Any]) -> ShotSpec:
                 ),
                 dilate_px=dilate_px,
                 feather_px=_require_finite_float(
-                    item.get("feather_px", 5.0), f"{label}.feather_px", minimum=0.0
+                    item.get("feather_px", default_feather_px),
+                    f"{label}.feather_px",
+                    minimum=0.0,
                 ),
                 box_margin_px=(
                     _require_non_bool_int(
@@ -553,6 +592,7 @@ def _parse_shot_spec(raw: Mapping[str, Any]) -> ShotSpec:
         style_lora=style_lora,
         scene_has_candle=scene_has_candle,
         allow_negative_phrases=allow_negative_phrases,
+        allow_macro_triggers=allow_macro_triggers,
         pass1_seed=pass1_seed,
         pass1_image_strength=pass1_image_strength,
         pass1_steps=pass1_steps,
@@ -788,6 +828,12 @@ def compile_panel(
         if raw_prop_masks is not None
         else {}
     )
+    raw_prop_bboxes = passes_obj.get("prop_bboxes")
+    passes_prop_bboxes: Mapping[str, Any] = (
+        _require_mapping(raw_prop_bboxes, f"{manifest_path}.prop_bboxes")
+        if raw_prop_bboxes is not None
+        else {}
+    )
 
     if continuity_state is not None:
         cont_root = _require_mapping(continuity_state, "continuity_state")
@@ -946,6 +992,35 @@ def compile_panel(
             allow_negative_phrases=shot.allow_negative_phrases,
             label=f"props[{prop.name!r}].prompt",
         )
+        validated_prop_prompt = validate_prop_prompt(
+            validated_prop_prompt,
+            allow_macro_triggers=shot.allow_macro_triggers,
+            label=f"props[{prop.name!r}].prompt",
+        )
+        base_pad_px = prop.pad_px if prop.pad_px is not None else 28
+        effective_min_crop_px = (
+            prop.min_crop_px
+            if prop.min_crop_px is not None
+            else (220 if prop.pad_px is None else 0)
+        )
+        resolved_pad_px = base_pad_px
+        if effective_min_crop_px > 0 and prop.name in passes_prop_bboxes:
+            raw_bbox = passes_prop_bboxes[prop.name]
+            if (
+                isinstance(raw_bbox, Sequence)
+                and not isinstance(raw_bbox, (str, bytes))
+                and len(raw_bbox) == 4
+                and all(
+                    not isinstance(v, bool)
+                    and isinstance(v, (int, float))
+                    and math.isfinite(float(v))
+                    for v in raw_bbox
+                )
+            ):
+                x0, y0, x1, y1 = (float(v) for v in raw_bbox)
+                bbox_span = max(x1 - x0, y1 - y0)
+                needed_pad = max(0, math.ceil((effective_min_crop_px - bbox_span) / 2))
+                resolved_pad_px = max(base_pad_px, needed_pad)
         prop_lora: dict[str, Any] | None = None
         if prop.character_lora_owner is not None:
             owner = prop.character_lora_owner
@@ -984,7 +1059,7 @@ def compile_panel(
                 "image_strength": prop.image_strength,
                 "steps": prop.steps,
                 "size": prop.size,
-                "pad_px": prop.pad_px,
+                "pad_px": resolved_pad_px,
                 "guide_blend": prop.guide_blend,
                 "dilate_px": prop.dilate_px,
                 "feather_px": prop.feather_px,

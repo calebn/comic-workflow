@@ -66,6 +66,21 @@ class HeroRigsValidationTests(unittest.TestCase):
         self.assertAlmostEqual(
             normalized["heroes"]["Wulfric"]["height_meters"], 1.8288, places=4
         )
+        bp_spec = isolated.validate_hero_spec(
+            _minimal_spec(
+                Garrik=_minimal_hero(
+                    attachments=[
+                        {
+                            "name": "StrapCog",
+                            "type": "blend",
+                            "blend_path": "props/cog.blend",
+                            "ink_backplate": {"scale": 1.08, "solid_disc_radius": 0.01},
+                        }
+                    ]
+                )
+            )
+        )
+        self.assertEqual(bp_spec["heroes"]["Garrik"]["attachments"][0]["ink_backplate"][0]["scale"], 1.08)
 
     def test_normalizes_height_defaults_clothes_and_all_attachment_types(self):
         spec = {
@@ -469,6 +484,22 @@ class HeroRigsValidationTests(unittest.TestCase):
             [{"name": "e", "type": "earrings", "drops": [{"offset": [0.07, 0, 0], "radius": 0.008, "shape": "coin", "rgba": [1, 1, 1, 1], "roughness": -0.1}]}],
             [{"name": "e", "type": "earrings", "drops": [{"offset": [0.07, 0, 0], "radius": 0.008, "shape": "coin", "rgba": [1, 1, 1, 1], "hook_length": 0.05}]}],
             [{"name": "e", "type": "earrings", "drops": [{"offset": [0.07, 0, 0], "radius": 0.008, "shape": "coin", "rgba": [1, 1, 1, 1], "hook_rgba": [1, 2, 0, 1]}]}],
+            [{"name": "p", "type": "blend", "blend_path": "a.blend", "ink_backplate": []}],
+            [{"name": "p", "type": "blend", "blend_path": "a.blend", "ink_backplate": "bad"}],
+            [{"name": "p", "type": "blend", "blend_path": "a.blend", "ink_backplate": {"unknown_key": 1}}],
+            [{"name": "p", "type": "blend", "blend_path": "a.blend", "ink_backplate": {"target_mesh": ""}}],
+            [{"name": "p", "type": "blend", "blend_path": "a.blend", "ink_backplate": {"scale": 1.0}}],
+            [{"name": "p", "type": "blend", "blend_path": "a.blend", "ink_backplate": {"scale": 1.55}}],
+            [{"name": "p", "type": "blend", "blend_path": "a.blend", "ink_backplate": {"scale": True}}],
+            [{"name": "p", "type": "blend", "blend_path": "a.blend", "ink_backplate": {"recess_m": -0.001}}],
+            [{"name": "p", "type": "blend", "blend_path": "a.blend", "ink_backplate": {"recess_m": 0.06}}],
+            [{"name": "p", "type": "blend", "blend_path": "a.blend", "ink_backplate": {"lift_m": -0.025}}],
+            [{"name": "p", "type": "blend", "blend_path": "a.blend", "ink_backplate": {"lift_m": 0.06}}],
+            [{"name": "p", "type": "blend", "blend_path": "a.blend", "ink_backplate": {"solid_disc_radius": -0.01}}],
+            [{"name": "p", "type": "blend", "blend_path": "a.blend", "ink_backplate": {"solid_disc_radius": 0.3}}],
+            [{"name": "p", "type": "blend", "blend_path": "a.blend", "ink_backplate": {"front_axis": [0.0, 0.0, 0.0]}}],
+            [{"name": "p", "type": "blend", "blend_path": "a.blend", "ink_backplate": {"front_axis": [0.0, -1.0]}}],
+            [{"name": "p", "type": "blend", "blend_path": "a.blend", "ink_backplate": {"name_suffix": "../escape"}}],
         ]
         for bad_atts in bad_attachment_lists:
             with self.assertRaises(ValueError):
@@ -507,6 +538,69 @@ class HeroRigsValidationTests(unittest.TestCase):
         # Tiny radius clamps default thickness strictly above 0.0005 so spec remains idempotent
         self.assertGreater(ear["drops"][0]["thickness"], 0.0005)
         self.assertEqual(hero_rigs.validate_hero_spec(spec), spec)
+
+    def test_ink_backplate_validation_dict_and_list_without_blender(self):
+        single = hero_rigs.validate_hero_spec(
+            _minimal_spec(
+                Garrik=_minimal_hero(
+                    attachments=[
+                        {
+                            "name": "StrapCog",
+                            "type": "blend",
+                            "blend_path": "props/cog.blend",
+                            "ink_backplate": {
+                                "solid_disc_radius": 0.012,
+                                "front_axis": [0.0, -2.0, 0.0],
+                            },
+                        }
+                    ]
+                )
+            )
+        )["heroes"]["Garrik"]["attachments"][0]
+        self.assertEqual(
+            single["ink_backplate"],
+            [
+                {
+                    "scale": 1.08,
+                    "recess_m": 0.0014,
+                    "lift_m": 0.0018,
+                    "solid_disc_radius": 0.012,
+                    "front_axis": [0.0, -1.0, 0.0],
+                    "name_suffix": "_InkBackplate",
+                }
+            ],
+        )
+
+        multi = hero_rigs.validate_hero_spec(
+            _minimal_spec(
+                Krustus=_minimal_hero(
+                    attachments=[
+                        {
+                            "name": "HatCluster",
+                            "type": "blend",
+                            "blend_path": "props/hat_cluster.blend",
+                            "ink_backplate": [
+                                {"target_mesh": "Tooth", "scale": 1.10},
+                                {
+                                    "target_mesh": "TreeCharm",
+                                    "scale": 1.12,
+                                    "recess_m": 0.0016,
+                                    "lift_m": 0.0020,
+                                    "solid_disc_radius": 0.008,
+                                    "name_suffix": "_Rim",
+                                },
+                            ],
+                        }
+                    ]
+                )
+            )
+        )["heroes"]["Krustus"]["attachments"][0]
+        self.assertEqual(len(multi["ink_backplate"]), 2)
+        self.assertEqual(multi["ink_backplate"][0]["target_mesh"], "Tooth")
+        self.assertEqual(multi["ink_backplate"][0]["scale"], 1.10)
+        self.assertEqual(multi["ink_backplate"][1]["target_mesh"], "TreeCharm")
+        self.assertEqual(multi["ink_backplate"][1]["name_suffix"], "_Rim")
+        self.assertEqual(multi["ink_backplate"][1]["solid_disc_radius"], 0.008)
 
     def test_new_attachments_and_options_validation_and_defaults(self):
         spec = hero_rigs.validate_hero_spec(
@@ -653,6 +747,69 @@ class HeroRigsValidationTests(unittest.TestCase):
 
         # Idempotent re-validation
         self.assertEqual(hero_rigs.validate_hero_spec(spec), spec)
+
+    def test_ink_backplate_validation_dict_and_list_without_blender(self):
+        single = hero_rigs.validate_hero_spec(
+            _minimal_spec(
+                Garrik=_minimal_hero(
+                    attachments=[
+                        {
+                            "name": "StrapCog",
+                            "type": "blend",
+                            "blend_path": "props/cog.blend",
+                            "ink_backplate": {
+                                "solid_disc_radius": 0.012,
+                                "front_axis": [0.0, -2.0, 0.0],
+                            },
+                        }
+                    ]
+                )
+            )
+        )["heroes"]["Garrik"]["attachments"][0]
+        self.assertEqual(
+            single["ink_backplate"],
+            [
+                {
+                    "scale": 1.08,
+                    "recess_m": 0.0014,
+                    "lift_m": 0.0018,
+                    "solid_disc_radius": 0.012,
+                    "front_axis": [0.0, -1.0, 0.0],
+                    "name_suffix": "_InkBackplate",
+                }
+            ],
+        )
+
+        multi = hero_rigs.validate_hero_spec(
+            _minimal_spec(
+                Krustus=_minimal_hero(
+                    attachments=[
+                        {
+                            "name": "HatCluster",
+                            "type": "blend",
+                            "blend_path": "props/hat_cluster.blend",
+                            "ink_backplate": [
+                                {"target_mesh": "Tooth", "scale": 1.10},
+                                {
+                                    "target_mesh": "TreeCharm",
+                                    "scale": 1.12,
+                                    "recess_m": 0.0016,
+                                    "lift_m": 0.0020,
+                                    "solid_disc_radius": 0.008,
+                                    "name_suffix": "_Rim",
+                                },
+                            ],
+                        }
+                    ]
+                )
+            )
+        )["heroes"]["Krustus"]["attachments"][0]
+        self.assertEqual(len(multi["ink_backplate"]), 2)
+        self.assertEqual(multi["ink_backplate"][0]["target_mesh"], "Tooth")
+        self.assertEqual(multi["ink_backplate"][0]["scale"], 1.10)
+        self.assertEqual(multi["ink_backplate"][1]["target_mesh"], "TreeCharm")
+        self.assertEqual(multi["ink_backplate"][1]["name_suffix"], "_Rim")
+        self.assertEqual(multi["ink_backplate"][1]["solid_disc_radius"], 0.008)
 
     def test_rejects_bad_new_attachment_and_hair_options(self):
         for bad_tuck in ("yes", 1, []):
@@ -3295,5 +3452,144 @@ class HeroRigsLookupAndHelperTests(unittest.TestCase):
                     if (lowered_cloak.matrix_world @ v.co).z >= lowered_neck_z - 0.05
                 )
                 self.assertLess(raised_cape_max_y, lowered_cape_max_y - 0.02)
+            finally:
+                bpy.ops.wm.read_factory_settings(use_empty=True)
+
+    @unittest.skipUnless(_HAS_BPY, "requires Blender bpy")
+    def test_build_ink_outline_backplate_and_blend_integration_real_bpy(self):
+        bpy = _REAL_BPY
+        import bmesh
+
+        with TemporaryDirectory() as tmp:
+            # 1. Create a multi-mesh blend file (Tooth + TreeCharm) oriented in XZ plane (normal -Y)
+            blend_file = Path(tmp) / "cluster.blend"
+            bpy.ops.wm.read_factory_settings(use_empty=True)
+            bpy.ops.mesh.primitive_cube_add(size=1.0, location=(0.0, 0.0, 0.0))
+            tooth = bpy.context.active_object
+            tooth.name = "ToothMesh"
+            tooth.scale = (0.016, 0.002, 0.028)
+            bpy.ops.object.transform_apply(scale=True)
+
+            bpy.ops.mesh.primitive_cylinder_add(vertices=24, radius=0.014, depth=0.002, location=(0.03, 0.0, 0.0))
+            charm = bpy.context.active_object
+            charm.name = "TreeCharmMesh"
+            charm.rotation_euler = (math.radians(90.0), 0.0, 0.0)
+            bpy.ops.object.transform_apply(rotation=True)
+            bpy.ops.wm.save_as_mainfile(filepath=str(blend_file))
+
+            # 2. Build rig and append with per-submesh ink_backplate configs
+            bpy.ops.wm.read_factory_settings(use_empty=True)
+            arm = bpy.data.armatures.new("TestClusterArm")
+            rig = bpy.data.objects.new("TestClusterRig", arm)
+            col = bpy.data.collections.new("TestClusterProps")
+            bpy.context.scene.collection.objects.link(rig)
+            bpy.context.scene.collection.children.link(col)
+            bpy.context.view_layer.objects.active = rig
+            bpy.ops.object.mode_set(mode="EDIT")
+            bone = arm.edit_bones.new("head")
+            bone.head = (0.0, 0.0, 1.5)
+            bone.tail = (0.0, 0.0, 1.7)
+            bpy.ops.object.mode_set(mode="OBJECT")
+
+            try:
+                att_spec = hero_rigs.validate_hero_spec(
+                    _minimal_spec(
+                        Krustus=_minimal_hero(
+                            attachments=[
+                                {
+                                    "name": "HatCluster",
+                                    "type": "blend",
+                                    "blend_path": "cluster.blend",
+                                    "bone": "head",
+                                    "offset": [0.0, -0.1, 0.1],
+                                    "ink_backplate": [
+                                        {
+                                            "target_mesh": "Tooth",
+                                            "scale": 1.15,
+                                            "recess_m": 0.0014,
+                                            "lift_m": 0.0018,
+                                        },
+                                        {
+                                            "target_mesh": "TreeCharm",
+                                            "scale": 1.10,
+                                            "recess_m": 0.0015,
+                                            "lift_m": 0.0020,
+                                            "solid_disc_radius": 0.013,
+                                            "name_suffix": "_BlackBack",
+                                        },
+                                    ],
+                                }
+                            ]
+                        )
+                    )
+                )["heroes"]["Krustus"]["attachments"][0]
+
+                appended = hero_rigs._append_blend_attachment(
+                    att_spec, rig, "head", col, Path(tmp)
+                )
+                by_name = {obj.name: obj for obj in appended}
+                self.assertIn("ToothMesh_InkBackplate", by_name)
+                self.assertIn("TreeCharmMesh_BlackBack", by_name)
+
+                tooth_obj = by_name["ToothMesh"]
+                tooth_bp = by_name["ToothMesh_InkBackplate"]
+                charm_obj = by_name["TreeCharmMesh"]
+                charm_bp = by_name["TreeCharmMesh_BlackBack"]
+
+                # Parent linkage & shadow flag
+                for src, bp in ((tooth_obj, tooth_bp), (charm_obj, charm_bp)):
+                    self.assertIs(bp.parent, rig)
+                    self.assertEqual(bp.parent_type, "BONE")
+                    self.assertEqual(bp.parent_bone, "head")
+                    self.assertEqual(bp.parent_type, src.parent_type)
+                    self.assertEqual(bp.parent_bone, src.parent_bone)
+                    self.assertFalse(bp.visible_shadow)
+                    self.assertEqual(list(bp.users_collection), list(src.users_collection))
+
+                    # Jet-black matte material check
+                    self.assertEqual(len(bp.data.materials), 1)
+                    bsdf = bp.data.materials[0].node_tree.nodes.get("Principled BSDF")
+                    self.assertIsNotNone(bsdf)
+                    base_col = bsdf.inputs["Base Color"].default_value
+                    self.assertAlmostEqual(base_col[0], 0.002, places=4)
+                    self.assertAlmostEqual(base_col[1], 0.002, places=4)
+                    self.assertAlmostEqual(base_col[2], 0.002, places=4)
+                    self.assertAlmostEqual(bsdf.inputs["Roughness"].default_value, 0.99, places=4)
+                    if "Specular IOR Level" in bsdf.inputs:
+                        self.assertAlmostEqual(
+                            bsdf.inputs["Specular IOR Level"].default_value, 0.0, places=4
+                        )
+
+                # Verify Tooth bounds: lifted to y=-0.1018, backplate scaled 1.15x in XZ and recessed +0.0014 in Y
+                tooth_pts = [tooth_obj.matrix_world @ v.co for v in tooth_obj.data.vertices]
+                tooth_bp_pts = [tooth_bp.matrix_world @ v.co for v in tooth_bp.data.vertices]
+                tooth_span_x = max(p.x for p in tooth_pts) - min(p.x for p in tooth_pts)
+                tooth_bp_span_x = max(p.x for p in tooth_bp_pts) - min(p.x for p in tooth_bp_pts)
+                self.assertAlmostEqual(tooth_bp_span_x / tooth_span_x, 1.15, places=4)
+                tooth_min_y = min(p.y for p in tooth_pts)
+                tooth_bp_min_y = min(p.y for p in tooth_bp_pts)
+                self.assertAlmostEqual(tooth_min_y, -0.1028, places=4)
+                self.assertAlmostEqual(tooth_bp_min_y - tooth_min_y, 0.0014, places=4)
+
+                # Verify TreeCharm solid disc added extra verts beyond source mesh
+                self.assertGreater(len(charm_bp.data.vertices), len(charm_obj.data.vertices))
+                charm_pts = [charm_obj.matrix_world @ v.co for v in charm_obj.data.vertices]
+                charm_bp_pts = [charm_bp.matrix_world @ v.co for v in charm_bp.data.vertices]
+                charm_min_y = min(p.y for p in charm_pts)
+                charm_bp_min_y = min(p.y for p in charm_bp_pts)
+                self.assertAlmostEqual(charm_bp_min_y - charm_min_y, 0.0015, places=4)
+
+                # Also verify direct build_ink_outline_backplate call works cleanly
+                direct_bp = hero_rigs.build_ink_outline_backplate(
+                    bpy,
+                    bmesh,
+                    tooth_obj,
+                    scale=1.05,
+                    recess_m=0.001,
+                    lift_m=0.0,
+                    name_suffix="_DirectBP",
+                )
+                self.assertEqual(direct_bp.name, "ToothMesh_DirectBP")
+                self.assertIs(direct_bp.parent, tooth_obj.parent)
             finally:
                 bpy.ops.wm.read_factory_settings(use_empty=True)

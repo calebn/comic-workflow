@@ -817,6 +817,155 @@ class CompilePanelSpecTests(unittest.TestCase):
                 with self.assertRaisesRegex(ValueError, "init_source"):
                     compile_panel_spec.compile_panel(bad_shot, profiles, passes_path)
 
+    def test_adaptive_min_crop_px_cel_inside_mask_defaults_and_macro_guard(self):
+        with TemporaryDirectory() as tmp:
+            root = Path(tmp)
+            passes_path = _write_passes_fixture(
+                root / "passes",
+                actors={"Garrik": {"camera_azimuth_deg": 38.0, "head_bbox": [80, 20, 140, 80]}},
+                prop_masks={
+                    "TinyCog": "mask_prop_TinyCog.png",
+                    "LargeShield": "mask_prop_LargeShield.png",
+                    "MissingBoxProp": "mask_prop_MissingBoxProp.png",
+                },
+                prop_bboxes={
+                    "TinyCog": [100, 80, 125, 105],       # 25x25 -> needed_pad = ceil((220-25)/2) = 98
+                    "LargeShield": [10, 10, 210, 180],    # 200x170 -> needed_pad = 10 -> base 28 wins
+                    "MissingBoxProp": None,
+                },
+            )
+            profiles = {
+                "Garrik": {
+                    "trigger": "garrik_char",
+                    "appearance": "stocky bearded dwarf artificer",
+                    "wardrobe": "indigo cloak with diagonal brown leather strap",
+                }
+            }
+            shot_spec = {
+                "panel_id": "S10-001",
+                "scene_setting": "arcane workshop",
+                "actors": [
+                    {
+                        "name": "Garrik",
+                        "angle_label": "three-quarter close-up",  # Pass 2 close-up MUST stay allowed!
+                        "pass2_action": "close-up focus",
+                    }
+                ],
+                "props": [
+                    {
+                        "name": "TinyCog",
+                        "prompt": "tmr_e5_ink, ten-tooth six-spoke bronze cog badge riveted on leather strap",
+                        "init_source": "cel_inside_mask",
+                    },
+                    {
+                        "name": "LargeShield",
+                        "prompt": "tmr_e5_ink, iron-rimmed wooden shield",
+                        "init_source": "composite",
+                    },
+                    {
+                        "name": "MissingBoxProp",
+                        "prompt": "tmr_e5_ink, brass buckle",
+                        "init_source": "cel_inside_mask",
+                        "style_scale": 0.72,
+                        "steps": 13,
+                        "image_strength": 0.44,
+                        "guide_blend": 0.15,
+                        "dilate_px": 5,
+                        "feather_px": 2.5,
+                        "pad_px": 16,
+                    },
+                ],
+            }
+
+            ink_spec, _ = compile_panel_spec.compile_panel(shot_spec, profiles, passes_path)
+            cog, shield, buckle = ink_spec["props"]
+
+            # 1. Adaptive min_crop_px=220 expands small prop when pad_px omitted
+            self.assertEqual(cog["pad_px"], 98)
+            self.assertEqual(shield["pad_px"], 28)
+
+            # 2. Calibrated cel_inside_mask defaults vs composite defaults + explicit overrides
+            self.assertEqual(cog["guide_blend"], 0.0)
+            self.assertEqual(cog["style_scale"], 1.0)
+            self.assertEqual(cog["steps"], 11)
+            self.assertEqual(cog["image_strength"], 0.37)
+            self.assertEqual(cog["dilate_px"], 3)
+            self.assertEqual(cog["feather_px"], 1.5)
+
+            self.assertEqual(shield["guide_blend"], 0.25)
+            self.assertEqual(shield["style_scale"], 0.50)
+            self.assertEqual(shield["steps"], 9)
+            self.assertEqual(shield["image_strength"], 0.38)
+            self.assertEqual(shield["dilate_px"], 9)
+            self.assertEqual(shield["feather_px"], 5.0)
+
+            # Explicit overrides on cel_inside_mask always win
+            self.assertEqual(buckle["style_scale"], 0.72)
+            self.assertEqual(buckle["steps"], 13)
+            self.assertEqual(buckle["image_strength"], 0.44)
+            self.assertEqual(buckle["guide_blend"], 0.15)
+            self.assertEqual(buckle["dilate_px"], 5)
+            self.assertEqual(buckle["feather_px"], 2.5)
+            self.assertEqual(buckle["pad_px"], 16)
+
+            # 3. Explicit pad_px without min_crop_px stays backwards-compatible (does not expand)
+            explicit_pad_shot = json.loads(json.dumps(shot_spec))
+            explicit_pad_shot["props"][0]["pad_px"] = 20
+            ink_explicit_pad, _ = compile_panel_spec.compile_panel(
+                explicit_pad_shot, profiles, passes_path
+            )
+            self.assertEqual(ink_explicit_pad["props"][0]["pad_px"], 20)
+
+            # 4. Explicit pad_px WITH explicit min_crop_px expands to max(pad_px, needed_pad)
+            explicit_both_shot = json.loads(json.dumps(shot_spec))
+            explicit_both_shot["props"][0]["pad_px"] = 20
+            explicit_both_shot["props"][0]["min_crop_px"] = 220
+            ink_both, _ = compile_panel_spec.compile_panel(
+                explicit_both_shot, profiles, passes_path
+            )
+            self.assertEqual(ink_both["props"][0]["pad_px"], 98)
+
+            # 5. Explicit min_crop_px=0 disables adaptive expansion when pad_px omitted
+            opt_out_shot = json.loads(json.dumps(shot_spec))
+            opt_out_shot["props"][0]["min_crop_px"] = 0
+            ink_opt_out, _ = compile_panel_spec.compile_panel(
+                opt_out_shot, profiles, passes_path
+            )
+            self.assertEqual(ink_opt_out["props"][0]["pad_px"], 28)
+
+            # 6. Pass 3 macro-blur prompt guard rejects triggers unless allow_macro_triggers=True
+            for bad_prompt in (
+                "close-up of bronze cog",
+                "close up bronze cog",
+                "closeup bronze cog",
+                "macro view of bronze cog",
+                "bronze cog with soft bokeh",
+                "bronze cog in shallow depth of field",
+            ):
+                bad_macro_shot = json.loads(json.dumps(shot_spec))
+                bad_macro_shot["props"][0]["prompt"] = bad_prompt
+                with self.subTest(bad_prompt=bad_prompt):
+                    with self.assertRaisesRegex(ValueError, "allow_macro_triggers"):
+                        compile_panel_spec.compile_panel(bad_macro_shot, profiles, passes_path)
+
+                    bad_macro_shot["allow_macro_triggers"] = True
+                    allowed_spec, _ = compile_panel_spec.compile_panel(
+                        bad_macro_shot, profiles, passes_path
+                    )
+                    self.assertEqual(allowed_spec["props"][0]["prompt"], bad_prompt)
+
+            # Invalid min_crop_px / allow_macro_triggers rejected
+            for bad_min_crop in (-1, True, 1.5, "220"):
+                bad_shot = json.loads(json.dumps(shot_spec))
+                bad_shot["props"][0]["min_crop_px"] = bad_min_crop
+                with self.assertRaises(ValueError):
+                    compile_panel_spec.compile_panel(bad_shot, profiles, passes_path)
+
+            bad_flag_shot = json.loads(json.dumps(shot_spec))
+            bad_flag_shot["allow_macro_triggers"] = "yes"
+            with self.assertRaises(ValueError):
+                compile_panel_spec.compile_panel(bad_flag_shot, profiles, passes_path)
+
 
 if __name__ == "__main__":
     unittest.main()
