@@ -38,6 +38,17 @@ _ATTACHMENT_TYPES = frozenset(
 _EARRING_SHAPES = frozenset({"coin", "teardrop"})
 _SIDES = frozenset({"R", "L"})
 _BLENDER_SUFFIX_RE = re.compile(r"\.\d{3,}$")
+_ALLOWED_INK_BACKPLATE_KEYS = frozenset(
+    {
+        "target_mesh",
+        "scale",
+        "recess_m",
+        "lift_m",
+        "solid_disc_radius",
+        "front_axis",
+        "name_suffix",
+    }
+)
 _RACE_KEYS = frozenset({"asian", "caucasian", "african"})
 _ALLOWED_MACRO_KEYS = frozenset(
     {
@@ -228,6 +239,89 @@ def _validate_layer(raw_val: Any, label: str, default: str) -> str:
     return raw_val
 
 
+def _validate_ink_backplate_entry(raw: Any, label: str) -> dict[str, Any]:
+    data = _require_dict(raw, label)
+    unknown = sorted(set(data) - _ALLOWED_INK_BACKPLATE_KEYS)
+    if unknown:
+        raise ValueError(f"Unknown key(s) in {label}: {unknown}")
+
+    raw_target = data.get("target_mesh")
+    target_mesh: str | None = None
+    if raw_target is not None:
+        if not isinstance(raw_target, str) or not raw_target.strip() or "\x00" in raw_target:
+            raise ValueError(f"{label}.target_mesh must be a non-empty string")
+        target_mesh = raw_target.strip()
+
+    scale = _require_finite_number(
+        data.get("scale", 1.08),
+        f"{label}.scale",
+        exclusive_min=1.0,
+        maximum=1.5,
+    )
+    recess_m = _require_finite_number(
+        data.get("recess_m", 0.0014),
+        f"{label}.recess_m",
+        minimum=0.0,
+        maximum=0.05,
+    )
+    lift_m = _require_finite_number(
+        data.get("lift_m", 0.0018),
+        f"{label}.lift_m",
+        minimum=-0.02,
+        maximum=0.05,
+    )
+    raw_disc_radius = data.get("solid_disc_radius")
+    solid_disc_radius = (
+        0.0
+        if raw_disc_radius is None
+        else _require_finite_number(
+            raw_disc_radius,
+            f"{label}.solid_disc_radius",
+            minimum=0.0,
+            maximum=0.25,
+        )
+    )
+    raw_front_axis = data.get("front_axis")
+    if raw_front_axis is None:
+        front_axis = [0.0, -1.0, 0.0]
+    else:
+        vec = _validate_vec3(raw_front_axis, f"{label}.front_axis")
+        norm = math.sqrt(sum(c * c for c in vec))
+        if norm <= 1e-9:
+            raise ValueError(f"{label}.front_axis must be a non-zero 3-element vector")
+        front_axis = [c / norm for c in vec]
+
+    raw_suffix = data.get("name_suffix")
+    name_suffix = (
+        "_InkBackplate"
+        if raw_suffix is None
+        else _require_safe_segment(raw_suffix, f"{label}.name_suffix")
+    )
+
+    out: dict[str, Any] = {
+        "scale": scale,
+        "recess_m": recess_m,
+        "lift_m": lift_m,
+        "solid_disc_radius": solid_disc_radius,
+        "front_axis": front_axis,
+        "name_suffix": name_suffix,
+    }
+    if target_mesh is not None:
+        out["target_mesh"] = target_mesh
+    return out
+
+
+def _validate_ink_backplate_spec(raw: Any, label: str) -> list[dict[str, Any]]:
+    if isinstance(raw, dict):
+        return [_validate_ink_backplate_entry(raw, label)]
+    if isinstance(raw, (str, bytes)) or not isinstance(raw, Sequence) or not raw:
+        raise ValueError(f"{label} must be an object or non-empty list of objects")
+    return [
+        _validate_ink_backplate_entry(item, f"{label}[{idx}]")
+        for idx, item in enumerate(raw)
+    ]
+
+
 def _validate_attachment(raw: Any, label: str) -> dict[str, Any]:
     data = _require_dict(raw, label)
     name = _require_safe_segment(data.get("name"), f"{label}.name")
@@ -345,6 +439,13 @@ def _validate_attachment(raw: Any, label: str) -> dict[str, Any]:
                     )
                 material_overrides[clean_key] = ov_entry
 
+        raw_backplate = data.get("ink_backplate")
+        ink_backplate = (
+            _validate_ink_backplate_spec(raw_backplate, f"{label}.ink_backplate")
+            if raw_backplate is not None
+            else None
+        )
+
         out: dict[str, Any] = {
             "name": name,
             "type": "blend",
@@ -365,6 +466,8 @@ def _validate_attachment(raw: Any, label: str) -> dict[str, Any]:
             out["rgba"] = rgba
         if material_overrides is not None:
             out["material_overrides"] = material_overrides
+        if ink_backplate is not None:
+            out["ink_backplate"] = ink_backplate
         return out
 
     if att_type == "earrings":
@@ -3856,6 +3959,183 @@ def _apply_blend_material_overrides(
     return updated
 
 
+def build_ink_outline_backplate(
+    bpy_module: Any,
+    bmesh_module: Any,
+    src_obj: Any,
+    *,
+    scale: float = 1.08,
+    recess_m: float = 0.0014,
+    lift_m: float = 0.0018,
+    solid_disc_radius: float = 0.0,
+    front_axis: Sequence[float] = (0.0, -1.0, 0.0),
+    name_suffix: str = "_InkBackplate",
+) -> Any:
+    """Build a jet-black matte 3D ink-outline backplate mesh behind a small prop mesh."""
+    if getattr(src_obj, "type", None) != "MESH" or getattr(src_obj, "data", None) is None:
+        raise ValueError(f"src_obj must be a MESH object, got {getattr(src_obj, 'name', src_obj)!r}")
+    verts = getattr(src_obj.data, "vertices", None)
+    if not verts:
+        raise ValueError(f"src_obj {getattr(src_obj, 'name', '')!r} has no vertices")
+
+    scale_val = _require_finite_number(scale, "scale", exclusive_min=1.0, maximum=1.5)
+    recess_val = _require_finite_number(recess_m, "recess_m", minimum=0.0, maximum=0.05)
+    lift_val = _require_finite_number(lift_m, "lift_m", minimum=-0.02, maximum=0.05)
+    disc_radius_val = _require_finite_number(
+        solid_disc_radius, "solid_disc_radius", minimum=0.0, maximum=0.25
+    )
+    front_vec_list = _validate_vec3(front_axis, "front_axis")
+    front_norm = math.sqrt(sum(c * c for c in front_vec_list))
+    if front_norm <= 1e-9:
+        raise ValueError("front_axis must be a non-zero 3-element vector")
+    suffix = _require_safe_segment(name_suffix, "name_suffix")
+
+    import numpy as np
+    from mathutils import Matrix, Vector
+
+    bpy_module.context.view_layer.update()
+    mw = src_obj.matrix_world
+    world_pts = np.array([list(mw @ vert.co) for vert in verts], dtype=np.float64)
+    centroid = world_pts.mean(axis=0)
+    centered = world_pts - centroid
+    front_vec = np.array([c / front_norm for c in front_vec_list], dtype=np.float64)
+
+    if len(world_pts) >= 3:
+        _, s, vh = np.linalg.svd(centered, full_matrices=False)
+        if len(s) < 2 or float(s[1]) <= 1e-12:
+            normal = front_vec.copy()
+            u_cand = np.array([1.0, 0.0, 0.0], dtype=np.float64)
+            u_cand = u_cand - float(np.dot(u_cand, normal)) * normal
+        else:
+            normal = vh[2].copy()
+            normal = normal / float(np.linalg.norm(normal))
+            if float(np.dot(normal, front_vec)) < 0.0:
+                normal = -normal
+            u_cand = vh[0] - float(np.dot(vh[0], normal)) * normal
+    else:
+        normal = front_vec.copy()
+        u_cand = np.array([1.0, 0.0, 0.0], dtype=np.float64)
+        u_cand = u_cand - float(np.dot(u_cand, normal)) * normal
+
+    u_norm = float(np.linalg.norm(u_cand))
+    if u_norm <= 1e-9:
+        fallback = np.array([1.0, 0.0, 0.0], dtype=np.float64)
+        if abs(float(np.dot(fallback, normal))) > 0.9:
+            fallback = np.array([0.0, 0.0, 1.0], dtype=np.float64)
+        u_cand = fallback - float(np.dot(fallback, normal)) * normal
+        u_norm = float(np.linalg.norm(u_cand))
+    u = u_cand / u_norm
+    v = np.cross(normal, u)
+    v = v / float(np.linalg.norm(v))
+
+    if lift_val != 0.0:
+        lift_vec = Vector(
+            (
+                float(normal[0] * lift_val),
+                float(normal[1] * lift_val),
+                float(normal[2] * lift_val),
+            )
+        )
+        src_obj.matrix_world = Matrix.Translation(lift_vec) @ src_obj.matrix_world
+        bpy_module.context.view_layer.update()
+
+    lifted_mw = src_obj.matrix_world
+    lifted_pts = np.array(
+        [list(lifted_mw @ vert.co) for vert in src_obj.data.vertices], dtype=np.float64
+    )
+    lifted_centroid = lifted_pts.mean(axis=0)
+    deltas = lifted_pts - lifted_centroid
+    normal_proj = (deltas @ normal)[:, None] * normal[None, :]
+    plane_proj = deltas - normal_proj
+    bp_world_pts = (
+        lifted_centroid
+        + plane_proj * scale_val
+        + normal_proj
+        - normal[None, :] * recess_val
+    )
+
+    inv_mw = lifted_mw.inverted()
+    bp_name = f"{src_obj.name}{suffix}"
+    bp_mesh = bpy_module.data.meshes.new(bp_name)
+    bm = bmesh_module.new()
+    try:
+        bm.from_mesh(src_obj.data)
+        bm.verts.ensure_lookup_table()
+        for bm_vert, world_co in zip(bm.verts, bp_world_pts):
+            bm_vert.co = inv_mw @ Vector(
+                (float(world_co[0]), float(world_co[1]), float(world_co[2]))
+            )
+        if disc_radius_val > 0.0:
+            disc_center = lifted_centroid - normal * recess_val
+            disc_world_mat = Matrix(
+                (
+                    (float(u[0]), float(v[0]), float(normal[0]), float(disc_center[0])),
+                    (float(u[1]), float(v[1]), float(normal[1]), float(disc_center[1])),
+                    (float(u[2]), float(v[2]), float(normal[2]), float(disc_center[2])),
+                    (0.0, 0.0, 0.0, 1.0),
+                )
+            )
+            bmesh_module.ops.create_circle(
+                bm,
+                cap_ends=True,
+                cap_tris=False,
+                segments=32,
+                radius=disc_radius_val,
+                matrix=inv_mw @ disc_world_mat,
+            )
+        for face in bm.faces:
+            face.material_index = 0
+        bm.to_mesh(bp_mesh)
+    finally:
+        bm.free()
+
+    bp_mat = bpy_module.data.materials.new(f"{bp_name}_mat")
+    if getattr(bp_mat, "node_tree", None) is None and not getattr(bp_mat, "use_nodes", False):
+        bp_mat.use_nodes = True
+    black_rgba = (0.002, 0.002, 0.002, 1.0)
+    if hasattr(bp_mat, "diffuse_color"):
+        bp_mat.diffuse_color = black_rgba
+    nt = getattr(bp_mat, "node_tree", None)
+    bsdf = _find_principled_bsdf(getattr(nt, "nodes", None) or []) if nt is not None else None
+    if bsdf is not None:
+        bsdf.inputs["Base Color"].default_value = black_rgba
+        if "Metallic" in bsdf.inputs:
+            bsdf.inputs["Metallic"].default_value = 0.0
+        if "Roughness" in bsdf.inputs:
+            bsdf.inputs["Roughness"].default_value = 0.99
+        if "Alpha" in bsdf.inputs:
+            bsdf.inputs["Alpha"].default_value = 1.0
+        for spec_sock in ("Specular IOR Level", "Specular"):
+            if spec_sock in bsdf.inputs:
+                bsdf.inputs[spec_sock].default_value = 0.0
+    bp_mesh.materials.append(bp_mat)
+
+    bp_obj = bpy_module.data.objects.new(bp_name, bp_mesh)
+    if hasattr(bp_obj, "visible_shadow"):
+        bp_obj.visible_shadow = False
+
+    linked_cols = list(getattr(src_obj, "users_collection", []) or [])
+    if linked_cols:
+        for col in linked_cols:
+            col.objects.link(bp_obj)
+    elif getattr(bpy_module.context, "scene", None) is not None:
+        bpy_module.context.scene.collection.objects.link(bp_obj)
+
+    if hasattr(src_obj, "rotation_mode"):
+        bp_obj.rotation_mode = src_obj.rotation_mode
+    if src_obj.parent is not None:
+        bp_obj.parent = src_obj.parent
+        bp_obj.parent_type = src_obj.parent_type
+        if src_obj.parent_type == "BONE":
+            bp_obj.parent_bone = src_obj.parent_bone
+        bp_obj.matrix_parent_inverse = src_obj.matrix_parent_inverse.copy()
+        bp_obj.matrix_basis = src_obj.matrix_basis.copy()
+    else:
+        bp_obj.matrix_world = src_obj.matrix_world.copy()
+    bpy_module.context.view_layer.update()
+    return bp_obj
+
+
 def _append_blend_attachment(
     spec: Mapping[str, Any],
     rig: Any,
@@ -4000,6 +4280,51 @@ def _append_blend_attachment(
 
     if spec.get("material_overrides"):
         _apply_blend_material_overrides(appended, spec["material_overrides"])
+
+    raw_backplate = spec.get("ink_backplate")
+    if raw_backplate is not None:
+        import bmesh
+
+        bp_items = (
+            [raw_backplate]
+            if isinstance(raw_backplate, Mapping)
+            else list(raw_backplate)
+        )
+        mesh_objects = [obj for obj in appended if getattr(obj, "type", None) == "MESH"]
+        lifted_obj_names: set[str] = set()
+        for bp_cfg in bp_items:
+            target_substr = bp_cfg.get("target_mesh")
+            if target_substr is not None:
+                targets = [
+                    obj
+                    for obj in mesh_objects
+                    if target_substr.casefold() in obj.name.casefold()
+                ]
+                if not targets:
+                    warnings.warn(
+                        f"ink_backplate target_mesh {target_substr!r} matched no meshes in {spec['name']!r}",
+                        UserWarning,
+                        stacklevel=2,
+                    )
+            else:
+                targets = mesh_objects
+            for src_obj in targets:
+                raw_lift_m = bp_cfg.get("lift_m", 0.0018)
+                effective_lift_m = 0.0 if src_obj.name in lifted_obj_names else raw_lift_m
+                bp_obj = build_ink_outline_backplate(
+                    bpy,
+                    bmesh,
+                    src_obj,
+                    scale=bp_cfg.get("scale", 1.08),
+                    recess_m=bp_cfg.get("recess_m", 0.0014),
+                    lift_m=effective_lift_m,
+                    solid_disc_radius=bp_cfg.get("solid_disc_radius", 0.0),
+                    front_axis=bp_cfg.get("front_axis", (0.0, -1.0, 0.0)),
+                    name_suffix=bp_cfg.get("name_suffix", "_InkBackplate"),
+                )
+                if effective_lift_m != 0.0:
+                    lifted_obj_names.add(src_obj.name)
+                appended.append(bp_obj)
 
     return appended
 

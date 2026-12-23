@@ -41,6 +41,10 @@ _HOOD_STATE_PHRASES: dict[str, str] = {
     ),
 }
 _CANDLELIGHT_RE = re.compile(r"\bcandle[- ]?(?:light|lit)\b", re.IGNORECASE)
+_MACRO_TRIGGER_RE = re.compile(
+    r"\b(?:close[- ]?up|closeup|macro|bokeh|shallow\s+depth\s+of\s+field)\b",
+    re.IGNORECASE,
+)
 
 
 def _require_finite_float(value: Any, label: str) -> float:
@@ -188,6 +192,27 @@ def validate_character_prompt(
             raise ValueError(
                 f"{label} contains {match.group(0)!r} with scene_has_candle=False; "
                 "use non-candle lighting phrasing or set scene_has_candle=True."
+            )
+    return cleaned
+
+
+def validate_prop_prompt(
+    text: str,
+    *,
+    allow_macro_triggers: bool = False,
+    label: str = "prop.prompt",
+) -> str:
+    """Reject macro/depth-of-field blur trigger phrases in Pass 3 prop prompts."""
+    if not isinstance(allow_macro_triggers, bool):
+        raise ValueError("allow_macro_triggers must be a boolean")
+    cleaned = _require_non_empty_str(text, label)
+    if not allow_macro_triggers:
+        match = _MACRO_TRIGGER_RE.search(cleaned)
+        if match is not None:
+            raise ValueError(
+                f"{label} contains macro blur trigger {match.group(0)!r}; "
+                "macro/depth-of-field terms trigger photoreal bokeh blur in Z-Image-Turbo. "
+                "Describe the prop in flat 2D comic illustration context or set allow_macro_triggers=true."
             )
     return cleaned
 

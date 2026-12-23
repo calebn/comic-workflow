@@ -679,6 +679,38 @@ class PromptBuilderTests(unittest.TestCase):
         self.assertNotIn("base face", out_step3)
         self.assertNotIn("base long hair", out_step3)
 
+    def test_validate_prop_prompt_rejects_macro_triggers_unless_allowed(self):
+        self.assertEqual(
+            prompt_builder.validate_prop_prompt("  ten-tooth bronze cog on leather strap  "),
+            "ten-tooth bronze cog on leather strap",
+        )
+        # Word boundaries: non-trigger words containing substrings pass
+        self.assertEqual(
+            prompt_builder.validate_prop_prompt("enclosed bronze clasp with crisp ink macros"),
+            "enclosed bronze clasp with crisp ink macros",
+        )
+
+        for phrase in (
+            "close-up of bronze cog",
+            "Close Up detail of tooth",
+            "closeup hat cluster",
+            "macro shot of metal gear",
+            "soft bokeh background behind charm",
+            "shallow depth of field around feather",
+        ):
+            with self.subTest(phrase=phrase):
+                with self.assertRaisesRegex(ValueError, "bokeh blur"):
+                    prompt_builder.validate_prop_prompt(phrase)
+                self.assertEqual(
+                    prompt_builder.validate_prop_prompt(phrase, allow_macro_triggers=True),
+                    phrase,
+                )
+
+        with self.assertRaises(ValueError):
+            prompt_builder.validate_prop_prompt("   ")
+        with self.assertRaises(ValueError):
+            prompt_builder.validate_prop_prompt("cog", allow_macro_triggers="yes")  # type: ignore[arg-type]
+
 
 if __name__ == "__main__":
     unittest.main()
