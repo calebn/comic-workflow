@@ -1765,6 +1765,11 @@ def run_mlx_worker(job_path: Path, out_result_path: Path) -> dict[str, Any]:
             "refined": str(prop_out_path),
         }
 
+        box_margin = resolve_box_margin_px(
+            int(prop["pad_px"]),
+            dilate_px,
+            prop.get("box_margin_px"),
+        )
         with Image.open(prop_out_path) as prop_raw:
             comp_img = composite_head_opaque_interior(
                 comp_img,
