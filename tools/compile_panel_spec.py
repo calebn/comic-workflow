@@ -32,7 +32,7 @@ PASS1_MAX_IMAGE_STRENGTH = 0.34
 MANDATORY_CRAFT_CHECKS: tuple[tuple[str, str], ...] = (
     (
         "comic_ink_finish",
-        "Hand-inked Edition 5 graphic novel linework, shading, and natural cloth drapery; "
+        "Hand-inked graphic novel linework, shading, and natural cloth drapery; "
         "FAIL if the panel looks like a flat traced 3D cel render, has rigid plastic-dome cloaks, "
         "or floating rigid hula-hoop garments.",
     ),
@@ -43,39 +43,9 @@ MANDATORY_CRAFT_CHECKS: tuple[tuple[str, str], ...] = (
     ),
     (
         "skin_tone_and_expression",
-        "Every visible hero's skin tone and facial expression match canonical identity and the shot beat; "
-        "FAIL on unnatural skin tint (e.g. green forehead) or wrong expression (e.g. angry scowl instead of warm smile).",
+        "Every visible character's skin tone and facial expression match canonical identity and the shot beat; "
+        "FAIL on unnatural skin tint discoloration or wrong facial expression for the beat.",
     ),
-)
-_CRITICAL_IDENTITY_TRAITS = frozenset(
-    {
-        "face",
-        "expression",
-        "wardrobe",
-        "costume",
-        "hair",
-        "eyes",
-        "scars",
-        "scarf",
-        "collar",
-        "hat",
-        "horns",
-        "bands",
-        "earrings",
-        "cog",
-        "clasp",
-        "shield",
-        "handedness",
-        "carry",
-        "banner",
-        "crest",
-        "shell",
-        "lights",
-        "legs",
-        "silverthorn",
-        "prayer_token",
-        "shield_depth",
-    }
 )
 
 _VALID_HOOD_STATES = frozenset({"none", "lowered", "raised"})
@@ -814,7 +784,6 @@ def _build_invariants(
                 clean_trait = _require_non_empty_str(
                     trait_name, f"identity_catalog[{actor!r}].traits key"
                 )
-                default_critical = clean_trait.casefold() in _CRITICAL_IDENTITY_TRAITS
                 if isinstance(rule, Mapping):
                     expected = rule.get("value")
                     if expected is None:
@@ -826,7 +795,7 @@ def _build_invariants(
                         f"identity_catalog[{actor!r}].traits[{clean_trait!r}].guide",
                     )
                     critical = _require_bool(
-                        rule.get("critical", default_critical),
+                        rule.get("critical", True),
                         f"identity_catalog[{actor!r}].traits[{clean_trait!r}].critical",
                     )
                 else:
@@ -834,7 +803,7 @@ def _build_invariants(
                         rule, f"identity_catalog[{actor!r}].traits[{clean_trait!r}]"
                     )
                     guide = ""
-                    critical = default_critical
+                    critical = True
                 description = (
                     f"{actor} {clean_trait}: {expected} ({guide})"
                     if guide

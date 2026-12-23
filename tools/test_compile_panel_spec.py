@@ -257,7 +257,7 @@ class CompilePanelSpecTests(unittest.TestCase):
             self.assertTrue(checks_by_id["clean_hands_and_pose"]["critical"])
             self.assertEqual(checks_by_id["skin_tone_and_expression"]["category"], "craft")
             self.assertTrue(checks_by_id["skin_tone_and_expression"]["critical"])
-            self.assertFalse(checks_by_id["identity_trait:Garrik:ears"]["critical"])
+            self.assertTrue(checks_by_id["identity_trait:Garrik:ears"]["critical"])
             self.assertTrue(checks_by_id["identity_trait:Garrik:cog"]["critical"])
             self.assertTrue(checks_by_id["identity_trait:Krustus:eyes"]["critical"])
             self.assertEqual(checks_by_id["identity_trait:Krustus:eyes"]["expected"], "warm kind smiling eyes")
@@ -742,7 +742,7 @@ class CompilePanelSpecTests(unittest.TestCase):
                     with self.assertRaisesRegex(ValueError, "Unknown key"):
                         compile_panel_spec.compile_panel(bad_shot, profiles, passes_path)
 
-    def test_high_pass1_guardrail_and_core_identity_critical_promotion(self):
+    def test_high_pass1_guardrail_pass3_scope_and_identity_critical_default(self):
         with TemporaryDirectory() as tmp:
             root = Path(tmp)
             passes_path = _write_passes_fixture(
@@ -751,10 +751,17 @@ class CompilePanelSpecTests(unittest.TestCase):
             )
             profiles = {
                 "Hero": {
-                    "trigger": "hero_tmr",
+                    "trigger": "hero_char",
                     "appearance": "tall traveler",
                     "hair": "dark hair",
-                    "wardrobe": "wool cloak",
+                    "wardrobe": "plain smooth wool cloak",
+                    "asymmetric_props": [
+                        {
+                            "side": "R",
+                            "text": "brass clasp on {side} shoulder",
+                            "pass_scope": "pass3",
+                        }
+                    ],
                 }
             }
             identity_catalog = {
@@ -774,20 +781,28 @@ class CompilePanelSpecTests(unittest.TestCase):
                 "actors": [{"name": "Hero"}],
             }
 
-            with self.assertRaisesRegex(ValueError, "exceeds 0.34"):
-                compile_panel_spec.compile_panel(
-                    {**base_shot, "pass1": {"image_strength": 0.35}},
-                    profiles,
-                    passes_path,
-                    identity_catalog=identity_catalog,
-                )
-            with self.assertRaisesRegex(ValueError, "exceeds 0.34"):
-                compile_panel_spec.compile_panel(
-                    {**base_shot, "pass1": {"image_strength": 0.46}},
-                    profiles,
-                    passes_path,
-                    identity_catalog=identity_catalog,
-                )
+            for bad_strength in (0.3401, 0.35, 0.46, True, False):
+                with self.subTest(bad_strength=bad_strength):
+                    with self.assertRaises(ValueError):
+                        compile_panel_spec.compile_panel(
+                            {**base_shot, "pass1": {"image_strength": bad_strength}},
+                            profiles,
+                            passes_path,
+                            identity_catalog=identity_catalog,
+                        )
+            for bad_override in (1, "true", None):
+                with self.subTest(bad_override=bad_override):
+                    with self.assertRaises(ValueError):
+                        compile_panel_spec.compile_panel(
+                            {
+                                **base_shot,
+                                "allow_high_pass1_strength": bad_override,
+                                "pass1": {"image_strength": 0.46},
+                            },
+                            profiles,
+                            passes_path,
+                            identity_catalog=identity_catalog,
+                        )
 
             ok_edge, inv = compile_panel_spec.compile_panel(
                 {**base_shot, "pass1": {"image_strength": 0.34}},
@@ -796,7 +811,12 @@ class CompilePanelSpecTests(unittest.TestCase):
                 identity_catalog=identity_catalog,
             )
             self.assertEqual(ok_edge["pass1"]["image_strength"], 0.34)
+            # pass_scope="pass3" omits the prop from Pass 1 and Pass 2 prompts while keeping its critical invariant.
+            self.assertNotIn("brass clasp", ok_edge["pass1"]["prompt"])
+            self.assertNotIn("brass clasp", ok_edge["actors"][0]["prompt"])
             checks = {c["id"]: c for c in inv["checks"]}
+            self.assertTrue(checks["prop_side:Hero:0"]["critical"])
+            self.assertEqual(checks["prop_side:Hero:0"]["expected"], "viewer's left")
             for craft_id in (
                 "comic_ink_finish",
                 "clean_hands_and_pose",
@@ -807,8 +827,8 @@ class CompilePanelSpecTests(unittest.TestCase):
             self.assertTrue(checks["identity_trait:Hero:face"]["critical"])
             self.assertTrue(checks["identity_trait:Hero:wardrobe"]["critical"])
             self.assertTrue(checks["identity_trait:Hero:scarf"]["critical"])
+            self.assertTrue(checks["identity_trait:Hero:optional_note"]["critical"])
             self.assertFalse(checks["identity_trait:Hero:scars"]["critical"])
-            self.assertFalse(checks["identity_trait:Hero:optional_note"]["critical"])
 
             override_spec, _ = compile_panel_spec.compile_panel(
                 {

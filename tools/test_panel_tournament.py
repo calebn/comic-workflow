@@ -362,7 +362,7 @@ class PanelTournamentTests(unittest.TestCase):
             )
             _, raw_inv = compile_panel_spec.compile_panel(
                 {"panel_id": "S02-gk-check", "actors": [{"name": "Krustus"}]},
-                {"Krustus": {"trigger": "krustus_tmr", "appearance": "elder monk", "wardrobe": "rust mantle"}},
+                {"Krustus": {"trigger": "elder_char", "appearance": "elder monk", "wardrobe": "rust mantle"}},
                 passes_path,
                 identity_catalog={"Krustus": {"traits": {"face": {"value": "warm elder"}, "wardrobe": {"value": "patched"}}}},
             )
