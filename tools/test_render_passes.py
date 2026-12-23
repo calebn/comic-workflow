@@ -962,6 +962,228 @@ class RenderPassesTests(unittest.TestCase):
             self.assertFalse((out_dir2 / ".lineart_exclude_mask.tmp.png").exists())
             self.assertFalse((out_dir2 / ".lineart.png.occl.tmp.png").exists())
 
+    def test_classify_view_direction_and_pass_receipt_head_validation(self):
+        # Ray points from camera to target: camera at (0, -3, 0) -> target (0, 0, 0) gives ray (0, 1, 0).
+        self.assertEqual(
+            render_passes.classify_view_direction((0.0, -1.0, 0.0), (0.0, 3.0, 0.0)),
+            "toward camera",
+        )
+        self.assertEqual(
+            render_passes.classify_view_direction((0.0, 1.0, 0.0), (0.0, 3.0, 0.0)),
+            "away from camera",
+        )
+        self.assertEqual(
+            render_passes.classify_view_direction((1.0, 0.0, 0.0), (0.0, 3.0, 0.0)),
+            "profile",
+        )
+        self.assertEqual(
+            render_passes.classify_view_direction((-0.5, -0.5, 0.0), (0.0, 1.0, 0.0)),
+            "toward camera",
+        )
+        self.assertEqual(
+            render_passes.classify_view_direction((0.6, -0.6, 0.0), (0.0, 1.0, 0.0)),
+            "toward camera",
+        )
+        self.assertEqual(
+            render_passes.classify_view_direction((0.8, -0.5, 0.0), (0.0, 1.0, 0.0)),
+            "profile",
+        )
+        for bad in ((0.0, 0.0, 0.0), (1.0, 0.0), (float("nan"), 0.0, 1.0), "bad"):
+            with self.assertRaises(ValueError):
+                render_passes.classify_view_direction(bad, (0.0, 1.0, 0.0))
+
+        with TemporaryDirectory() as tmp:
+            root = Path(tmp)
+            blend = root / "shot.blend"
+            out = root / "passes"
+            out.mkdir()
+            for fname in ("lit.png", "depth.png", "lineart.png", "mask_HeroA.png"):
+                (out / fname).write_bytes(b"png")
+
+            # Backwards compatible when head_azimuth_deg and head_view are omitted
+            legacy = render_passes.pass_receipt(
+                blend_path=blend,
+                out_dir=out,
+                actors=["HeroA"],
+                width=64,
+                height=64,
+                depth_span=(0.5, 4.0),
+                actor_metadata={"HeroA": {"camera_azimuth_deg": 25.0, "head_bbox": [8, 8, 32, 32]}},
+            )
+            self.assertEqual(legacy["actors"]["HeroA"]["camera_azimuth_deg"], 25.0)
+            self.assertNotIn("head_azimuth_deg", legacy["actors"]["HeroA"])
+
+            # Valid optional head metadata passes
+            with_head = render_passes.pass_receipt(
+                blend_path=blend,
+                out_dir=out,
+                actors=["HeroA"],
+                width=64,
+                height=64,
+                depth_span=(0.5, 4.0),
+                actor_metadata={
+                    "HeroA": {
+                        "camera_azimuth_deg": 180.0,
+                        "head_azimuth_deg": -90.0,
+                        "head_view": "profile",
+                        "head_bbox": [8, 8, 32, 32],
+                    }
+                },
+            )
+            self.assertEqual(with_head["actors"]["HeroA"]["head_azimuth_deg"], -90.0)
+            self.assertEqual(with_head["actors"]["HeroA"]["head_view"], "profile")
+
+            # None values are allowed
+            with_none = render_passes.pass_receipt(
+                blend_path=blend,
+                out_dir=out,
+                actors=["HeroA"],
+                width=64,
+                height=64,
+                depth_span=(0.5, 4.0),
+                actor_metadata={
+                    "HeroA": {
+                        "camera_azimuth_deg": 0.0,
+                        "head_azimuth_deg": None,
+                        "head_view": None,
+                    }
+                },
+            )
+            self.assertIsNone(with_none["actors"]["HeroA"]["head_azimuth_deg"])
+            self.assertIsNone(with_none["actors"]["HeroA"]["head_view"])
+
+            # Invalid head_azimuth_deg or head_view raises ValueError
+            for bad_az in (181.0, -181.0, float("nan"), True, "90"):
+                with self.assertRaises(ValueError):
+                    render_passes.pass_receipt(
+                        blend_path=blend,
+                        out_dir=out,
+                        actors=["HeroA"],
+                        width=64,
+                        height=64,
+                        depth_span=(0.5, 4.0),
+                        actor_metadata={"HeroA": {"head_azimuth_deg": bad_az}},
+                    )
+            for bad_view in ("front", "rear", 123, True):
+                with self.assertRaises(ValueError):
+                    render_passes.pass_receipt(
+                        blend_path=blend,
+                        out_dir=out,
+                        actors=["HeroA"],
+                        width=64,
+                        height=64,
+                        depth_span=(0.5, 4.0),
+                        actor_metadata={"HeroA": {"head_view": bad_view}},
+                    )
+
+    @unittest.skipUnless(_HAS_BPY, "Blender bpy required for independent head-bone orientation test")
+    def test_blender_independent_head_bone_orientation_export(self):
+        import bpy
+        from mathutils import Euler, Vector
+
+        def _build_rig_with_head(
+            blend_path: Path,
+            *,
+            armature_yaw_deg: float,
+            head_yaw_deg: float,
+            include_head_bone: bool = True,
+        ) -> None:
+            bpy.ops.wm.read_factory_settings(use_empty=True)
+            scene = bpy.context.scene
+
+            arm_data = bpy.data.armatures.new("MPFB_HeroA_Arm")
+            arm_obj = bpy.data.objects.new("MPFB_HeroA", arm_data)
+            scene.collection.objects.link(arm_obj)
+            bpy.context.view_layer.objects.active = arm_obj
+
+            if include_head_bone:
+                bpy.ops.object.mode_set(mode="EDIT")
+                bone = arm_data.edit_bones.new("Head")
+                bone.head = (0.0, 0.0, 1.5)
+                bone.tail = (0.0, 0.0, 1.8)
+                bpy.ops.object.mode_set(mode="OBJECT")
+
+            arm_obj.rotation_euler = Euler((0.0, 0.0, math.radians(armature_yaw_deg)), "XYZ")
+
+            if include_head_bone:
+                bpy.ops.object.mode_set(mode="POSE")
+                head_pb = arm_obj.pose.bones["Head"]
+                head_pb.rotation_mode = "XYZ"
+                # A vertical bone's local +Y axis is world +Z, so yawing the head rotates around local Y.
+                head_pb.rotation_euler = Euler((0.0, math.radians(head_yaw_deg), 0.0), "XYZ")
+                bpy.ops.object.mode_set(mode="OBJECT")
+
+            bpy.ops.mesh.primitive_cube_add(size=0.4, location=(0.0, 0.0, 1.6))
+            mesh_obj = bpy.context.active_object
+            mesh_obj.name = "HeroA_HeadMesh"
+            mesh_obj.parent = arm_obj
+
+            cam_data = bpy.data.cameras.new("Cam")
+            cam_obj = bpy.data.objects.new("Cam", cam_data)
+            scene.collection.objects.link(cam_obj)
+            cam_obj.location = (0.0, -3.5, 1.6)
+            look_dir = Vector((0.0, 0.0, 1.6)) - cam_obj.location
+            cam_obj.rotation_euler = look_dir.to_track_quat("-Z", "Y").to_euler()
+            scene.camera = cam_obj
+
+            light_data = bpy.data.lights.new("Key", type="SUN")
+            light_data.energy = 2.0
+            light_obj = bpy.data.objects.new("Key", light_data)
+            scene.collection.objects.link(light_obj)
+            light_obj.location = (0.0, -3.0, 3.0)
+
+            bpy.ops.wm.save_as_mainfile(filepath=str(blend_path))
+
+        with TemporaryDirectory() as tmp:
+            root = Path(tmp)
+
+            # Case 1: Armature rotated 180 deg (body away), Head pose bone rotated 90 deg to profile
+            blend_profile = root / "body_away_head_profile.blend"
+            _build_rig_with_head(blend_profile, armature_yaw_deg=180.0, head_yaw_deg=90.0)
+            receipt_profile = render_passes.export_passes(
+                blend_path=blend_profile,
+                out_dir=root / "out_profile",
+                actors=["HeroA"],
+                width=64,
+                height=64,
+            )
+            meta_profile = receipt_profile["actors"]["HeroA"]
+            self.assertAlmostEqual(abs(meta_profile["camera_azimuth_deg"]), 180.0, delta=1.0)
+            self.assertAlmostEqual(abs(meta_profile["head_azimuth_deg"]), 90.0, delta=1.0)
+            self.assertEqual(meta_profile["head_view"], "profile")
+
+            # Case 2: Armature facing camera (0 deg), Head pose bone rotated 150 deg away
+            blend_head_away = root / "body_front_head_away.blend"
+            _build_rig_with_head(blend_head_away, armature_yaw_deg=0.0, head_yaw_deg=150.0)
+            receipt_away = render_passes.export_passes(
+                blend_path=blend_head_away,
+                out_dir=root / "out_away",
+                actors=["HeroA"],
+                width=64,
+                height=64,
+            )
+            meta_away = receipt_away["actors"]["HeroA"]
+            self.assertAlmostEqual(meta_away["camera_azimuth_deg"], 0.0, delta=1.0)
+            self.assertGreater(abs(meta_away["head_azimuth_deg"]), 115.0)
+            self.assertEqual(meta_away["head_view"], "away from camera")
+
+            # Case 3: Missing Head bone exports None cleanly without failing
+            blend_no_head = root / "no_head_bone.blend"
+            _build_rig_with_head(
+                blend_no_head, armature_yaw_deg=0.0, head_yaw_deg=0.0, include_head_bone=False
+            )
+            receipt_no_head = render_passes.export_passes(
+                blend_path=blend_no_head,
+                out_dir=root / "out_no_head",
+                actors=["HeroA"],
+                width=64,
+                height=64,
+            )
+            meta_no_head = receipt_no_head["actors"]["HeroA"]
+            self.assertAlmostEqual(meta_no_head["camera_azimuth_deg"], 0.0, delta=1.0)
+            self.assertIsNone(meta_no_head["head_azimuth_deg"])
+            self.assertIsNone(meta_no_head["head_view"])
+
 
 if __name__ == "__main__":
     unittest.main()

@@ -10,7 +10,7 @@ from pathlib import Path
 import re
 import sys
 import tempfile
-from typing import Any, Iterable, Mapping, Sequence
+from typing import Any, Iterable, Literal, Mapping, Sequence
 
 
 def _require_non_bool_int(value: Any, label: str, *, minimum: int = 1) -> int:
@@ -156,15 +156,49 @@ def validate_props(raw_props: str | Sequence[str] | None) -> tuple[str, ...]:
     return tuple(prop_name for prop_name, _ in parse_prop_specs(raw_props))
 
 
-def _normalize_xy(vec: Any, label: str) -> tuple[float, float]:
-    if isinstance(vec, (str, bytes)) or not hasattr(vec, "__len__") or len(vec) != 2:
-        raise ValueError(f"{label} must be a 2-element (x, y) sequence")
-    x = _require_finite_number(vec[0], f"{label}[0]")
-    y = _require_finite_number(vec[1], f"{label}[1]")
-    mag = math.hypot(x, y)
+ViewDirection = Literal["toward camera", "profile", "away from camera"]
+_VALID_VIEW_DIRECTIONS = frozenset({"toward camera", "profile", "away from camera"})
+
+
+def _normalize_vec(vec: Any, dims: int, label: str) -> tuple[float, ...]:
+    if isinstance(vec, (str, bytes)) or not hasattr(vec, "__len__") or len(vec) != dims:
+        raise ValueError(f"{label} must be a {dims}-element sequence")
+    coords = tuple(_require_finite_number(vec[idx], f"{label}[{idx}]") for idx in range(dims))
+    mag = math.sqrt(sum(c * c for c in coords))
     if mag <= 1e-12:
         raise ValueError(f"{label} must be non-zero")
-    return (x / mag, y / mag)
+    return tuple(c / mag for c in coords)
+
+
+def _normalize_xy(vec: Any, label: str) -> tuple[float, float]:
+    x, y = _normalize_vec(vec, 2, label)
+    return (x, y)
+
+
+def classify_view_direction(
+    forward_xyz: Sequence[float],
+    camera_ray_xyz: Sequence[float],
+) -> ViewDirection:
+    """Classify facing relative to the camera viewing ray (pointing from camera to target).
+
+    Args:
+        forward_xyz: World-space 3D forward vector of the bone or actor.
+        camera_ray_xyz: World-space 3D viewing ray pointing FROM camera TO target
+            (e.g. ``target_world - cam_pos`` for perspective, or ``cam_rot @ (0, 0, -1)``
+            for orthographic).
+
+    Returns:
+        ``"toward camera"`` when ``dot < -0.7``, ``"away from camera"`` when
+        ``dot > 0.7``, otherwise ``"profile"``.
+    """
+    fwd = _normalize_vec(forward_xyz, 3, "forward_xyz")
+    ray = _normalize_vec(camera_ray_xyz, 3, "camera_ray_xyz")
+    dot = fwd[0] * ray[0] + fwd[1] * ray[1] + fwd[2] * ray[2]
+    if dot < -0.7:
+        return "toward camera"
+    if dot > 0.7:
+        return "away from camera"
+    return "profile"
 
 
 def compute_camera_azimuth_deg(
@@ -329,9 +363,31 @@ def pass_receipt(
     if actor_metadata is not None:
         if not isinstance(actor_metadata, Mapping):
             raise ValueError("actor_metadata must be a mapping")
-        receipt["actors"] = {
-            str(actor): dict(meta) for actor, meta in actor_metadata.items()
-        }
+        validated_actors: dict[str, dict[str, Any]] = {}
+        for raw_actor, raw_meta in actor_metadata.items():
+            actor_key = str(raw_actor)
+            if not isinstance(raw_meta, Mapping):
+                raise ValueError(f"actor_metadata[{actor_key!r}] must be a mapping")
+            meta_copy = dict(raw_meta)
+            if "head_azimuth_deg" in meta_copy and meta_copy["head_azimuth_deg"] is not None:
+                head_az = _require_finite_number(
+                    meta_copy["head_azimuth_deg"],
+                    f"actor_metadata[{actor_key!r}].head_azimuth_deg",
+                )
+                if head_az < -180.0 or head_az > 180.0:
+                    raise ValueError(
+                        f"actor_metadata[{actor_key!r}].head_azimuth_deg must be in [-180, 180], got {head_az}"
+                    )
+                meta_copy["head_azimuth_deg"] = head_az
+            if "head_view" in meta_copy and meta_copy["head_view"] is not None:
+                head_view = meta_copy["head_view"]
+                if not isinstance(head_view, str) or head_view not in _VALID_VIEW_DIRECTIONS:
+                    raise ValueError(
+                        f"actor_metadata[{actor_key!r}].head_view must be one of "
+                        f"{sorted(_VALID_VIEW_DIRECTIONS)}, got {head_view!r}"
+                    )
+            validated_actors[actor_key] = meta_copy
+        receipt["actors"] = validated_actors
     if prop_masks is not None:
         if not isinstance(prop_masks, Mapping):
             raise ValueError("prop_masks must be a mapping")
@@ -610,27 +666,37 @@ def export_passes(
             return False
 
         metadata: dict[str, dict[str, Any]] = {}
+        cam_type = getattr(getattr(scene.camera, "data", None), "type", None)
         for actor in clean_actors:
             armature = actor_armatures.get(actor)
             if armature is None:
-                metadata[actor] = {"camera_azimuth_deg": None, "head_bbox": None}
+                metadata[actor] = {
+                    "camera_azimuth_deg": None,
+                    "head_azimuth_deg": None,
+                    "head_view": None,
+                    "head_bbox": None,
+                }
                 continue
 
             arm_mw = armature.matrix_world
             rot3 = arm_mw.to_3x3()
             fwd = rot3 @ Vector((0.0, -1.0, 0.0))
             right = rot3 @ Vector((-1.0, 0.0, 0.0))
-            to_cam = scene.camera.matrix_world.translation - arm_mw.translation
+            if cam_type == "ORTHO":
+                cam_rot = scene.camera.matrix_world.to_3x3()
+                body_to_cam = -(cam_rot @ Vector((0.0, 0.0, -1.0)))
+            else:
+                body_to_cam = scene.camera.matrix_world.translation - arm_mw.translation
             az_deg: float | None = None
             if (
                 math.hypot(fwd.x, fwd.y) > 1e-8
                 and math.hypot(right.x, right.y) > 1e-8
-                and math.hypot(to_cam.x, to_cam.y) > 1e-8
+                and math.hypot(body_to_cam.x, body_to_cam.y) > 1e-8
             ):
                 raw_az = compute_camera_azimuth_deg(
                     (float(fwd.x), float(fwd.y)),
                     (float(right.x), float(right.y)),
-                    (float(to_cam.x), float(to_cam.y)),
+                    (float(body_to_cam.x), float(body_to_cam.y)),
                 )
                 az_deg = round(raw_az, 2)
                 if abs(az_deg) < 1e-12:
@@ -638,11 +704,54 @@ def export_passes(
                 elif az_deg <= -180.0:
                     az_deg = 180.0
 
+            head_pb = find_pose_bone(armature, ("head", "Head"))
+            head_az_deg: float | None = None
+            head_view: ViewDirection | None = None
+            if head_pb is not None:
+                deform = arm_mw @ head_pb.matrix @ head_pb.bone.matrix_local.inverted()
+                deform_rot = deform.to_3x3()
+                head_fwd = deform_rot @ Vector((0.0, -1.0, 0.0))
+                head_right = deform_rot @ Vector((-1.0, 0.0, 0.0))
+                head_center = arm_mw @ ((head_pb.head + head_pb.tail) / 2.0)
+                if cam_type == "ORTHO":
+                    cam_rot = scene.camera.matrix_world.to_3x3()
+                    ray_from_cam = cam_rot @ Vector((0.0, 0.0, -1.0))
+                    head_to_cam = -ray_from_cam
+                else:
+                    cam_pos = scene.camera.matrix_world.translation
+                    head_to_cam = cam_pos - head_center
+                    ray_from_cam = head_center - cam_pos
+
+                if (
+                    math.hypot(head_fwd.x, head_fwd.y) > 1e-8
+                    and math.hypot(head_right.x, head_right.y) > 1e-8
+                    and math.hypot(head_to_cam.x, head_to_cam.y) > 1e-8
+                ):
+                    try:
+                        raw_head_az = compute_camera_azimuth_deg(
+                            (float(head_fwd.x), float(head_fwd.y)),
+                            (float(head_right.x), float(head_right.y)),
+                            (float(head_to_cam.x), float(head_to_cam.y)),
+                        )
+                    except ValueError:
+                        head_az_deg = None
+                    else:
+                        head_az_deg = round(raw_head_az, 2)
+                        if abs(head_az_deg) < 1e-12:
+                            head_az_deg = 0.0
+                        elif head_az_deg <= -180.0:
+                            head_az_deg = 180.0
+
+                if head_fwd.length > 1e-8 and ray_from_cam.length > 1e-8:
+                    head_view = classify_view_direction(
+                        (float(head_fwd.x), float(head_fwd.y), float(head_fwd.z)),
+                        (float(ray_from_cam.x), float(ray_from_cam.y), float(ray_from_cam.z)),
+                    )
+
             neck_pb = find_pose_bone(armature, ("neck01", "neck", "neck_01"))
             if neck_pb is not None:
                 neck_z: float | None = float((arm_mw @ neck_pb.head).z)
             else:
-                head_pb = find_pose_bone(armature, ("head",))
                 neck_z = float((arm_mw @ head_pb.head).z) if head_pb is not None else None
 
             head_bones = head_descendant_bone_names(armature)
@@ -670,6 +779,8 @@ def export_passes(
 
             metadata[actor] = {
                 "camera_azimuth_deg": az_deg,
+                "head_azimuth_deg": head_az_deg,
+                "head_view": head_view,
                 "head_bbox": _clamp_pixel_bbox(bounds, found_pt),
             }
 
