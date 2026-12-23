@@ -421,7 +421,37 @@ class PromptBuilderTests(unittest.TestCase):
                     prompt_pass=bad_pass,  # type: ignore[arg-type]
                 )
 
-        for bad_scope in ("pass3", "all", "", None, True, 1):
+        # pass_scope="pass3" omits the prop from Pass 1 and Pass 2 while preserving it for Pass 3/full invariants.
+        pass3_profile = {
+            "appearance": "artificer",
+            "wardrobe": "plain smooth brown diagonal leather chest strap",
+            "asymmetric_props": [
+                {"side": "R", "text": "brass cog badge on {side} strap", "pass_scope": "pass3"}
+            ],
+        }
+        p1_omit = prompt_builder.compose_character_prompt(
+            pass3_profile,
+            angle_label="three-quarter bust",
+            camera_azimuth_deg=0.0,
+            prompt_pass="pass1",
+        )
+        p2_omit = prompt_builder.compose_character_prompt(
+            pass3_profile,
+            angle_label="three-quarter bust",
+            camera_azimuth_deg=0.0,
+            prompt_pass="pass2",
+        )
+        full_keep = prompt_builder.compose_character_prompt(
+            pass3_profile,
+            angle_label="three-quarter bust",
+            camera_azimuth_deg=0.0,
+            prompt_pass="full",
+        )
+        self.assertNotIn("brass cog badge", p1_omit)
+        self.assertNotIn("brass cog badge", p2_omit)
+        self.assertIn("brass cog badge on viewer's left strap", full_keep)
+
+        for bad_scope in ("pass4", "all", "", None, True, 1):
             bad_profile = {
                 "appearance": "bard",
                 "asymmetric_props": [

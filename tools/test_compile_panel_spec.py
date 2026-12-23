@@ -251,8 +251,15 @@ class CompilePanelSpecTests(unittest.TestCase):
             self.assertTrue(checks_by_id["prop_side:Krustus:0"]["critical"])
             self.assertTrue(checks_by_id["no_stray_candles"]["critical"])
             self.assertTrue(checks_by_id["no_extra_limbs"]["critical"])
-            self.assertFalse(checks_by_id["identity_trait:Garrik:ears"]["critical"])
+            self.assertEqual(checks_by_id["comic_ink_finish"]["category"], "craft")
+            self.assertTrue(checks_by_id["comic_ink_finish"]["critical"])
+            self.assertEqual(checks_by_id["clean_hands_and_pose"]["category"], "craft")
+            self.assertTrue(checks_by_id["clean_hands_and_pose"]["critical"])
+            self.assertEqual(checks_by_id["skin_tone_and_expression"]["category"], "craft")
+            self.assertTrue(checks_by_id["skin_tone_and_expression"]["critical"])
+            self.assertTrue(checks_by_id["identity_trait:Garrik:ears"]["critical"])
             self.assertTrue(checks_by_id["identity_trait:Garrik:cog"]["critical"])
+            self.assertTrue(checks_by_id["identity_trait:Krustus:eyes"]["critical"])
             self.assertEqual(checks_by_id["identity_trait:Krustus:eyes"]["expected"], "warm kind smiling eyes")
 
     def test_continuity_override_flips_hood_state_and_rig_states(self):
@@ -734,6 +741,106 @@ class CompilePanelSpecTests(unittest.TestCase):
                 with self.subTest(bad_shot=bad_shot):
                     with self.assertRaisesRegex(ValueError, "Unknown key"):
                         compile_panel_spec.compile_panel(bad_shot, profiles, passes_path)
+
+    def test_high_pass1_guardrail_pass3_scope_and_identity_critical_default(self):
+        with TemporaryDirectory() as tmp:
+            root = Path(tmp)
+            passes_path = _write_passes_fixture(
+                root / "passes",
+                actors={"Hero": {"camera_azimuth_deg": 0.0, "head_bbox": [80, 20, 140, 80]}},
+            )
+            profiles = {
+                "Hero": {
+                    "trigger": "hero_char",
+                    "appearance": "tall traveler",
+                    "hair": "dark hair",
+                    "wardrobe": "plain smooth wool cloak",
+                    "asymmetric_props": [
+                        {
+                            "side": "R",
+                            "text": "brass clasp on {side} shoulder",
+                            "pass_scope": "pass3",
+                        }
+                    ],
+                }
+            }
+            identity_catalog = {
+                "Hero": {
+                    "traits": {
+                        "face": {"value": "warm oval face"},
+                        "wardrobe": {"value": "intact wool cloak"},
+                        "scarf": "crimson wool scarf",
+                        "scars": {"value": "brow scar", "critical": False},
+                        "optional_note": {"value": "subtle cuff stitch"},
+                    }
+                }
+            }
+            base_shot = {
+                "panel_id": "S09-001",
+                "scene_setting": "stone courtyard",
+                "actors": [{"name": "Hero"}],
+            }
+
+            for bad_strength in (0.3401, 0.35, 0.46, True, False):
+                with self.subTest(bad_strength=bad_strength):
+                    with self.assertRaises(ValueError):
+                        compile_panel_spec.compile_panel(
+                            {**base_shot, "pass1": {"image_strength": bad_strength}},
+                            profiles,
+                            passes_path,
+                            identity_catalog=identity_catalog,
+                        )
+            for bad_override in (1, "true", None):
+                with self.subTest(bad_override=bad_override):
+                    with self.assertRaises(ValueError):
+                        compile_panel_spec.compile_panel(
+                            {
+                                **base_shot,
+                                "allow_high_pass1_strength": bad_override,
+                                "pass1": {"image_strength": 0.46},
+                            },
+                            profiles,
+                            passes_path,
+                            identity_catalog=identity_catalog,
+                        )
+
+            ok_edge, inv = compile_panel_spec.compile_panel(
+                {**base_shot, "pass1": {"image_strength": 0.34}},
+                profiles,
+                passes_path,
+                identity_catalog=identity_catalog,
+            )
+            self.assertEqual(ok_edge["pass1"]["image_strength"], 0.34)
+            # pass_scope="pass3" omits the prop from Pass 1 and Pass 2 prompts while keeping its critical invariant.
+            self.assertNotIn("brass clasp", ok_edge["pass1"]["prompt"])
+            self.assertNotIn("brass clasp", ok_edge["actors"][0]["prompt"])
+            checks = {c["id"]: c for c in inv["checks"]}
+            self.assertTrue(checks["prop_side:Hero:0"]["critical"])
+            self.assertEqual(checks["prop_side:Hero:0"]["expected"], "viewer's left")
+            for craft_id in (
+                "comic_ink_finish",
+                "clean_hands_and_pose",
+                "skin_tone_and_expression",
+            ):
+                self.assertTrue(checks[craft_id]["critical"])
+                self.assertEqual(checks[craft_id]["category"], "craft")
+            self.assertTrue(checks["identity_trait:Hero:face"]["critical"])
+            self.assertTrue(checks["identity_trait:Hero:wardrobe"]["critical"])
+            self.assertTrue(checks["identity_trait:Hero:scarf"]["critical"])
+            self.assertTrue(checks["identity_trait:Hero:optional_note"]["critical"])
+            self.assertFalse(checks["identity_trait:Hero:scars"]["critical"])
+
+            override_spec, _ = compile_panel_spec.compile_panel(
+                {
+                    **base_shot,
+                    "allow_high_pass1_strength": True,
+                    "pass1": {"image_strength": 0.46},
+                },
+                profiles,
+                passes_path,
+                identity_catalog=identity_catalog,
+            )
+            self.assertEqual(override_spec["pass1"]["image_strength"], 0.46)
 
     def test_prop_init_source_defaults_and_pass2_profile_overrides(self):
         with TemporaryDirectory() as tmp:

@@ -338,6 +338,52 @@ class PanelTournamentTests(unittest.TestCase):
         self.assertIsNone(payload["winner_path"])
         self.assertEqual(payload["failed_invariants"], ["prop_side:Iris:0"])
 
+    def test_craft_and_core_identity_failures_block_tournament_pass(self):
+        with TemporaryDirectory() as tmp:
+            root = Path(tmp)
+            passes_dir = root / "passes"
+            passes_dir.mkdir()
+            (passes_dir / "lit.png").write_bytes(b"\x89PNG\r\n\x1a\n" + b"\x00" * 20)
+            (passes_dir / "lineart.png").write_bytes(b"\x89PNG\r\n\x1a\n" + b"\x00" * 20)
+            (passes_dir / "mask_Krustus.png").write_bytes(b"\x89PNG\r\n\x1a\n" + b"\x00" * 20)
+            passes_path = passes_dir / "passes.json"
+            passes_path.write_text(
+                json.dumps(
+                    {
+                        "lit": "lit.png",
+                        "lineart": "lineart.png",
+                        "width": 64,
+                        "height": 64,
+                        "masks": {"Krustus": "mask_Krustus.png"},
+                        "actors": {"Krustus": {"camera_azimuth_deg": 0.0}},
+                    }
+                ),
+                encoding="utf-8",
+            )
+            _, raw_inv = compile_panel_spec.compile_panel(
+                {"panel_id": "S02-gk-check", "actors": [{"name": "Krustus"}]},
+                {"Krustus": {"trigger": "elder_char", "appearance": "elder monk", "wardrobe": "rust mantle"}},
+                passes_path,
+                identity_catalog={"Krustus": {"traits": {"face": {"value": "warm elder"}, "wardrobe": {"value": "patched"}}}},
+            )
+            _, invs = panel_tournament.load_invariants(raw_inv)
+            base_checks = {c.id: True for c in invs}
+            for fail_id in (
+                "comic_ink_finish",
+                "clean_hands_and_pose",
+                "skin_tone_and_expression",
+                "identity_trait:Krustus:face",
+                "identity_trait:Krustus:wardrobe",
+            ):
+                with self.subTest(fail_id=fail_id):
+                    obs = {"checks": {**base_checks, fail_id: False}}
+                    judgment = panel_tournament.score_candidate(202, root / "cand.png", invs, obs)
+                    self.assertFalse(judgment.passed_critical)
+                    self.assertIn(fail_id, judgment.failed_critical)
+                    res = panel_tournament.select_winner("S02-gk-check", [judgment])
+                    self.assertFalse(res.pass_within_n_seeds)
+                    self.assertTrue(res.human_intervention_needed)
+
     def test_append_and_summarize_benchmark_tsv_round_trip(self):
         invs = _sample_invariants()
         c_pass_all = panel_tournament.score_candidate(

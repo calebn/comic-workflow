@@ -28,6 +28,25 @@ POP_B_CEL_GUIDE: dict[str, Any] = {
     "posterize_bits": 5,
     "line_thickness_filter": 3,
 }
+PASS1_MAX_IMAGE_STRENGTH = 0.34
+MANDATORY_CRAFT_CHECKS: tuple[tuple[str, str], ...] = (
+    (
+        "comic_ink_finish",
+        "Hand-inked graphic novel linework, shading, and natural cloth drapery; "
+        "FAIL if the panel looks like a flat traced 3D cel render, has rigid plastic-dome cloaks, "
+        "or floating rigid hula-hoop garments.",
+    ),
+    (
+        "clean_hands_and_pose",
+        "Anatomically intact hands/fingers and natural posed posture matching the beat; "
+        "FAIL on melted/skeletal claw hands, fused fingers, or stiff mannequin A/T-pose arms.",
+    ),
+    (
+        "skin_tone_and_expression",
+        "Every visible character's skin tone and facial expression match canonical identity and the shot beat; "
+        "FAIL on unnatural skin tint discoloration or wrong facial expression for the beat.",
+    ),
+)
 
 _VALID_HOOD_STATES = frozenset({"none", "lowered", "raised"})
 _ALLOWED_SHOT_SPEC_KEYS = frozenset(
@@ -41,6 +60,7 @@ _ALLOWED_SHOT_SPEC_KEYS = frozenset(
         "scene_has_candle",
         "allow_negative_phrases",
         "allow_macro_triggers",
+        "allow_high_pass1_strength",
         "pass1",
         "cel_guide",
         "actors",
@@ -158,6 +178,7 @@ class ShotSpec:
     scene_has_candle: bool = False
     allow_negative_phrases: bool = False
     allow_macro_triggers: bool = False
+    allow_high_pass1_strength: bool = False
     pass1_seed: int = 42
     pass1_image_strength: float = 0.27
     pass1_steps: int = 10
@@ -338,6 +359,9 @@ def _parse_shot_spec(raw: Mapping[str, Any]) -> ShotSpec:
     allow_macro_triggers = _require_bool(
         root.get("allow_macro_triggers", False), "shot_spec.allow_macro_triggers"
     )
+    allow_high_pass1_strength = _require_bool(
+        root.get("allow_high_pass1_strength", False), "shot_spec.allow_high_pass1_strength"
+    )
 
     raw_pass1 = root.get("pass1")
     if raw_pass1 is None:
@@ -354,6 +378,13 @@ def _parse_shot_spec(raw: Mapping[str, Any]) -> ShotSpec:
         strictly_greater=True,
         strictly_less=True,
     )
+    if pass1_image_strength > PASS1_MAX_IMAGE_STRENGTH and not allow_high_pass1_strength:
+        raise ValueError(
+            f"shot_spec.pass1.image_strength={pass1_image_strength} exceeds {PASS1_MAX_IMAGE_STRENGTH}; "
+            "high Pass 1 strength traces raw 3D cel silhouettes into plastic-dome cloaks and stiff mannequins. "
+            "Keep pass1.image_strength in 0.25-0.28 and use Pass 2 / Pass 3 cel_inside_mask for local detail, "
+            "or set allow_high_pass1_strength=true explicitly."
+        )
     pass1_steps = _require_non_bool_int(
         pass1_map.get("steps", 10), "shot_spec.pass1.steps", minimum=1
     )
@@ -592,6 +623,7 @@ def _parse_shot_spec(raw: Mapping[str, Any]) -> ShotSpec:
         scene_has_candle=scene_has_candle,
         allow_negative_phrases=allow_negative_phrases,
         allow_macro_triggers=allow_macro_triggers,
+        allow_high_pass1_strength=allow_high_pass1_strength,
         pass1_seed=pass1_seed,
         pass1_image_strength=pass1_image_strength,
         pass1_steps=pass1_steps,
@@ -725,6 +757,18 @@ def _build_invariants(
         )
     )
 
+    for craft_id, craft_desc in MANDATORY_CRAFT_CHECKS:
+        checks.append(
+            InvariantCheck(
+                id=craft_id,
+                category="craft",
+                actor=None,
+                expected=True,
+                description=craft_desc,
+                critical=True,
+            )
+        )
+
     if identity_actors is not None:
         for ctx in actor_contexts:
             actor = ctx.spec.name
@@ -751,7 +795,7 @@ def _build_invariants(
                         f"identity_catalog[{actor!r}].traits[{clean_trait!r}].guide",
                     )
                     critical = _require_bool(
-                        rule.get("critical", False),
+                        rule.get("critical", True),
                         f"identity_catalog[{actor!r}].traits[{clean_trait!r}].critical",
                     )
                 else:
@@ -759,7 +803,7 @@ def _build_invariants(
                         rule, f"identity_catalog[{actor!r}].traits[{clean_trait!r}]"
                     )
                     guide = ""
-                    critical = False
+                    critical = True
                 description = (
                     f"{actor} {clean_trait}: {expected} ({guide})"
                     if guide

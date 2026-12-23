@@ -19,7 +19,7 @@ AnatomicalSide = Literal["L", "R"]
 ProjectedSide = Literal["viewer's left", "viewer's right", "far side"]
 HoodState = Literal["none", "lowered", "raised"]
 PromptPass = Literal["full", "pass1", "pass2"]
-PassScope = Literal["both", "pass1", "pass2"]
+PassScope = Literal["both", "pass1", "pass2", "pass3"]
 
 DEFAULT_E5_STYLE_PREFIX = (
     "tmr_e5_ink, hand-inked gothic dark fantasy graphic novel comic art, crisp bold black "
@@ -31,7 +31,7 @@ DEFAULT_LIGHTING = "warm amber rim light and deep slate-indigo shadow pools"
 
 _VALID_ANATOMICAL_SIDES = frozenset({"L", "R"})
 _VALID_PROMPT_PASSES = frozenset({"full", "pass1", "pass2"})
-_VALID_PASS_SCOPES = frozenset({"both", "pass1", "pass2"})
+_VALID_PASS_SCOPES = frozenset({"both", "pass1", "pass2", "pass3"})
 _HOOD_STATE_PHRASES: dict[str, str] = {
     "none": "",
     "lowered": "lowered hood folded behind the neck, bareheaded",
@@ -123,7 +123,7 @@ def project_anatomical_side(
 def _validate_pass_scope(raw_scope: Any, label: str = "pass_scope") -> PassScope:
     if not isinstance(raw_scope, str) or raw_scope not in _VALID_PASS_SCOPES:
         raise ValueError(
-            f"{label} must be one of 'both', 'pass1', 'pass2', got {raw_scope!r}"
+            f"{label} must be one of 'both', 'pass1', 'pass2', 'pass3', got {raw_scope!r}"
         )
     return raw_scope  # type: ignore[return-value]
 
