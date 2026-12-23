@@ -632,7 +632,7 @@ def _validate_attachment(raw: Any, label: str) -> dict[str, Any]:
             )
         )
         fold_amplitude = (
-            0.008
+            0.016
             if raw_fold_amplitude is None
             else _require_finite_number(
                 raw_fold_amplitude,
@@ -2344,7 +2344,7 @@ def _build_cloak_mesh(
             cloth_faces.append(face)
 
     shoulder_drop = float(spec.get("shoulder_drop", 0.095))
-    fold_amplitude = float(spec.get("fold_amplitude", 0.008))
+    fold_amplitude = float(spec.get("fold_amplitude", 0.016))
     neck_r = 0.104 * z_scale
     shoulder_cap = max(arm_span * 0.5 + 0.195 * z_scale, 0.382 * z_scale)
     sd_eff = min(shoulder_drop, yoke_depth)
@@ -2354,7 +2354,6 @@ def _build_cloak_mesh(
     yoke_grid: list[list[Any]] = []
     for j in range(n_yv + 1):
         v = j / n_yv
-        # Smooth anatomical deltoid curve from neck_r at top_z down to shoulder_cap.
         r_t = 1.0 - (1.0 - v) ** 1.65
         rx = neck_r + (shoulder_cap - neck_r) * r_t
         dz_base = (
@@ -2374,7 +2373,10 @@ def _build_cloak_mesh(
             dz = max(0.0, dz_base - front_lift)
 
             top_dip = -0.016 * z_scale * (front_w ** 1.6) * (1.0 - v)
-            z = top_z - dz + top_dip
+            # Outward-only multi-harmonic pleats create draped cloth relief without dipping into sleeves.
+            fold_wave = 0.5 + 0.5 * math.sin(7.0 * theta) + 0.22 * (1.0 + math.cos(11.0 * theta + 0.6))
+            pleat = fold_amplitude * (v ** 1.15) * fold_wave
+            z = top_z - dz + top_dip - 0.35 * pleat * (v ** 1.2)
             if collar_height > 0.0 and v < 0.35:
                 z += collar_height * 0.25 * (1.0 - v / 0.35) * back_w
 
@@ -2382,11 +2384,10 @@ def _build_cloak_mesh(
             ry_front = (0.105 + 0.62 * (dz_drop / z_scale)) * z_scale
             ry_back = (0.075 + 0.36 * min(dz_drop / z_scale, 0.22)) * z_scale
 
-            pleat = fold_amplitude * (v ** 1.15) * math.sin(7.0 * theta)
             blend_fb = 0.5 * (1.0 - sin_t)
             ry_eff = ry_back * (1.0 - blend_fb) + ry_front * blend_fb
 
-            x = neck_x + (rx + pleat * 0.5) * cos_t
+            x = neck_x + (rx + pleat * 0.55) * cos_t
             y = neck_y + (ry_eff + pleat) * sin_t
             row.append(bm.verts.new(Vector((x, y, z))))
         yoke_grid.append(row)
@@ -2792,8 +2793,8 @@ def _build_scarf_mesh(
     n_major = 36
     n_minor = 16
 
-    center = Vector((neck_pos.x, neck_pos.y - 0.004, neck_pos.z + 0.030))
-    drape_amp = 0.046
+    center = Vector((neck_pos.x, neck_pos.y - 0.002, neck_pos.z + 0.033))
+    drape_amp = 0.038
     bm = bmesh.new()
     rings: list[list[Any]] = []
     for i in range(n_major):
@@ -2801,27 +2802,26 @@ def _build_scarf_mesh(
         cos_u = math.cos(u)
         sin_u = math.sin(u)
         front_w = max(0.0, -sin_u)
-        ripple_r = 0.003 * math.sin(5.0 * u + 0.7) + 0.0018 * math.cos(8.0 * u)
-        dir_xy = Vector((cos_u * 1.24, sin_u * 0.98, 0.0))
-        # Sinusoidal collarbone drape: dips lower in front (-Y), lifts over trapezius sides, rests higher at nape (+Y).
+        ripple_r = 0.0035 * math.sin(5.0 * u + 0.7) + 0.0022 * math.cos(9.0 * u)
+        dir_xy = Vector((cos_u * 1.15, sin_u * 0.98, 0.0))
         fold_z = (
             drape_amp * sin_u
-            + 0.018 * (cos_u * cos_u)
-            + 0.0035 * math.sin(3.0 * u + 0.4)
+            + 0.022 * (cos_u * cos_u)
+            + 0.004 * math.sin(4.0 * u + 0.5)
+            + 0.0025 * math.cos(7.0 * u)
         )
         ring_center = (
             center
             + dir_xy * (major_r + ripple_r)
-            + Vector((0.0, -0.056 * (front_w ** 1.4), fold_z))
+            + Vector((0.0, -0.048 * (front_w ** 1.4), fold_z))
         )
         radial = Vector((cos_u, sin_u, 0.0))
         ring: list[Any] = []
         for j in range(n_minor):
             v = (2.0 * math.pi * j) / n_minor
-            # Flatter, taller ribbon-like cloth cross-section rather than a rigid round torus.
-            r_flat = minor_r * 0.70
-            z_tall = minor_r * 1.24
-            cloth_pinch = 1.0 - 0.12 * (math.sin(v) ** 2)
+            r_flat = minor_r * 0.62
+            z_tall = minor_r * 1.32
+            cloth_pinch = 1.0 - 0.14 * (math.sin(v) ** 2)
             local = radial * (math.cos(v) * r_flat * cloth_pinch) + Vector(
                 (0.0, 0.0, math.sin(v) * z_tall)
             )
@@ -2835,7 +2835,7 @@ def _build_scarf_mesh(
             face = bm.faces.new(
                 (rings[i][j], rings[i_next][j], rings[i_next][j_next], rings[i][j_next])
             )
-            if has_trim and j in {0, n_minor - 1}:
+            if has_trim and math.sin(2.0 * math.pi * (j + 0.5) / n_minor) < -0.78:
                 face.material_index = 1
 
     if tail_length > 0.0:

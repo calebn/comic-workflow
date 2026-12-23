@@ -216,7 +216,7 @@ class HeroRigsValidationTests(unittest.TestCase):
         self.assertTrue(by_name["Cloak"]["wrap_front"])
         self.assertEqual(by_name["Cloak"]["yoke_depth"], 0.19)
         self.assertEqual(by_name["Cloak"]["shoulder_drop"], 0.095)
-        self.assertEqual(by_name["Cloak"]["fold_amplitude"], 0.008)
+        self.assertEqual(by_name["Cloak"]["fold_amplitude"], 0.016)
         self.assertIsNone(by_name["Cloak"]["clasp_rgba"])
         self.assertEqual(by_name["Collar"]["bone"], "neck01")
         self.assertEqual(by_name["Collar"]["layer"], "outerwear")
@@ -3108,6 +3108,26 @@ class HeroRigsLookupAndHelperTests(unittest.TestCase):
 
                     strap_ell = bpy.data.objects["PolishHero_StrapDefault"]
                     strap_circ = bpy.data.objects["PolishHero_StrapCircular"]
+                    scarf_obj = bpy.data.objects["PolishHero_DrapedScarf"]
+                    scarf_neck = hero_rigs._bone_world_head(
+                        bpy.data.objects["MPFB_PolishHero"], "neck01"
+                    )
+                    front_ring_polys = [
+                        (p.material_index, (scarf_obj.matrix_world @ p.center).z)
+                        for p in scarf_obj.data.polygons
+                        if (scarf_obj.matrix_world @ p.center).z > scarf_neck.z - 0.08
+                        and abs((scarf_obj.matrix_world @ p.center).x - scarf_neck.x) < 0.03
+                        and (scarf_obj.matrix_world @ p.center).y < scarf_neck.y - 0.06
+                    ]
+                    front_trim_zs = [z for mat_i, z in front_ring_polys if mat_i == 1]
+                    front_main_zs = [z for mat_i, z in front_ring_polys if mat_i == 0]
+                    self.assertTrue(front_trim_zs)
+                    self.assertTrue(front_main_zs)
+                    # Trim sits along the lower draped hem, not the outer mid-ring equator.
+                    self.assertLess(
+                        max(front_trim_zs),
+                        0.5 * (min(front_main_zs) + max(front_main_zs)),
+                    )
                     ell_world = [strap_ell.matrix_world @ v.co for v in strap_ell.data.vertices]
                     circ_world = [strap_circ.matrix_world @ v.co for v in strap_circ.data.vertices]
                     ell_x = max(p.x for p in ell_world) - min(p.x for p in ell_world)
