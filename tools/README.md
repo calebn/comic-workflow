@@ -110,6 +110,8 @@ Pipeline ownership and calibration rules:
 
 In a character profile, set `style_lora_path` to a `.safetensors` file relative to the profile catalog. Include extra portrait weights in the checkpoint's `loras` map. The compiler uses that file for the actor's Pass 2 head crop. Actors without a custom style, the full scene and generated props keep the panel style.
 
+Set `pass2_style_prefix` to the portrait adapter's trigger and style description. Omit it to inherit the shot prefix, or use an empty string to omit the prefix on that head.
+
 Set `style_scale` and `pass2_guide_blend` in the profile to tune the crop. The shot's actor fields `style_scale` and `guide_blend` take precedence, including zero. Without either setting, the compiler uses 0.50 for style and 0.18 for the guide. A style scale of zero disables the style for that head.
 
 Check `loras.actor_style_loras` in the dry run or receipt for each active override's path, scale and SHA-256. The prepared plan also lists each crop's effective `lora_paths` and `lora_scales`.

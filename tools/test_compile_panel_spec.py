@@ -90,6 +90,7 @@ class CompilePanelSpecTests(unittest.TestCase):
             profile = {
                 "appearance": "traveler",
                 "style_lora_path": portrait.name,
+                "pass2_style_prefix": "portrait_ink, fine shading",
                 "style_scale": 0.82,
                 "pass2_guide_blend": 0.28,
             }
@@ -102,6 +103,7 @@ class CompilePanelSpecTests(unittest.TestCase):
                 "panel_id": "Demo",
                 "scene_setting": "market",
                 "style_lora": {"path": panel.name, "scale": 0.9},
+                "style_prefix": "scene_ink, broad lines",
                 "actors": [
                     {"name": "A"}, {"name": "B"},
                     {"name": "C", "style_scale": 0.0, "guide_blend": 0.0},
@@ -118,6 +120,12 @@ class CompilePanelSpecTests(unittest.TestCase):
                 self.assertEqual(compile_panel_spec.cli(args), 0)
             ink = json.loads(spec.read_text())
             a, b, c = ink["actors"]
+            self.assertTrue(ink["pass1"]["prompt"].startswith("scene_ink, broad lines,"))
+            self.assertNotIn("portrait_ink", ink["pass1"]["prompt"])
+            self.assertTrue(a["prompt"].startswith("portrait_ink, fine shading,"))
+            self.assertNotIn("scene_ink", a["prompt"])
+            self.assertTrue(b["prompt"].startswith("scene_ink, broad lines,"))
+            self.assertEqual(ink["props"][0]["prompt"], "gold pin")
             self.assertEqual(a["style_lora_path"], str(portrait.resolve()))
             self.assertEqual((a["style_scale"], a["guide_blend"]), (0.82, 0.28))
             self.assertEqual((b["style_scale"], b["guide_blend"]), (0.50, 0.18))
@@ -140,7 +148,7 @@ class CompilePanelSpecTests(unittest.TestCase):
             )
             shot = {"panel_id": "Demo", "scene_setting": "market", "actors": [{"name": "A"}]}
             for key, value in (("style_scale", -1), ("pass2_guide_blend", 1.01),
-                               ("style_lora_path", "mask_A.png")):
+                               ("style_lora_path", "mask_A.png"), ("pass2_style_prefix", 3)):
                 with self.subTest(key=key), self.assertRaises(ValueError):
                     compile_panel_spec.compile_panel(
                         shot, {"A": {"appearance": "traveler", key: value}}, passes

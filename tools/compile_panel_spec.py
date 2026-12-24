@@ -1707,7 +1707,11 @@ def compile_panel(
             expression=actor.expression,
             action=actor.pass2_action,
             lighting=ctx.lighting,
-            style_prefix=shot.style_prefix,
+            style_prefix=_optional_str(
+                ctx.profile.get("pass2_style_prefix"),
+                f"profiles[{actor.name!r}].pass2_style_prefix",
+                default=shot.style_prefix,
+            ),
             hood_state=ctx.hood_state,
             scene_has_candle=shot.scene_has_candle,
             allow_negative_phrases=shot.allow_negative_phrases,
