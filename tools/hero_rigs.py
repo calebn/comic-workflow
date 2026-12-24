@@ -33,9 +33,13 @@ _ATTACHMENT_TYPES = frozenset(
         "harness",
         "bodice_ornaments",
         "archery_carry",
+        "billowy_sleeves",
+        "hand_and_eye_clasp",
+        "brow_scar",
     }
 )
 _EARRING_SHAPES = frozenset({"coin", "teardrop"})
+_EARRING_ANCHORS = frozenset({"offset", "lobe", "tip"})
 _SIDES = frozenset({"R", "L"})
 _BLENDER_SUFFIX_RE = re.compile(r"\.\d{3,}$")
 _ALLOWED_INK_BACKPLATE_KEYS = frozenset(
@@ -218,13 +222,13 @@ def _validate_material_part(
 
 
 def _default_attachment_layer(att_type: str) -> str:
-    if att_type == "tail":
+    if att_type in {"tail", "brow_scar"}:
         return "base_body"
     if att_type == "hat":
         return "headgear"
     if att_type == "cuffs":
         return "underlayer"
-    if att_type in {"blend", "earrings", "bodice_ornaments", "archery_carry"}:
+    if att_type in {"blend", "earrings", "bodice_ornaments", "archery_carry", "hand_and_eye_clasp"}:
         return "props"
     return "outerwear"
 
@@ -446,6 +450,72 @@ def _validate_attachment(raw: Any, label: str) -> dict[str, Any]:
             else None
         )
 
+        rigid_cluster: dict[str, Any] | None = None
+        raw_rc = data.get("rigid_cluster")
+        if raw_rc is not None:
+            rc_data = _require_dict(raw_rc, f"{label}.rigid_cluster")
+            rc_name = _require_safe_segment(
+                rc_data.get("name", f"{name}Cluster"), f"{label}.rigid_cluster.name"
+            )
+            rc_anchor = rc_data.get("anchor_match")
+            if not isinstance(rc_anchor, str) or not rc_anchor.strip() or "\x00" in rc_anchor:
+                raise ValueError(f"{label}.rigid_cluster.anchor_match must be a non-empty string")
+            rc_side = rc_data.get("anchor_side")
+            if rc_side is not None and (not isinstance(rc_side, str) or rc_side not in _SIDES):
+                raise ValueError(f"{label}.rigid_cluster.anchor_side must be 'R', 'L', or null")
+            raw_members = rc_data.get("members")
+            if (
+                isinstance(raw_members, (str, bytes))
+                or not isinstance(raw_members, Sequence)
+                or not raw_members
+            ):
+                raise ValueError(f"{label}.rigid_cluster.members must be a non-empty list of substrings")
+            clean_members: list[str] = []
+            for m_idx, m_val in enumerate(raw_members):
+                if not isinstance(m_val, str) or not m_val.strip() or "\x00" in m_val:
+                    raise ValueError(f"{label}.rigid_cluster.members[{m_idx}] must be a non-empty string")
+                clean_members.append(m_val.strip())
+            lock_transforms = rc_data.get("lock_transforms", True)
+            if not isinstance(lock_transforms, bool):
+                raise ValueError(f"{label}.rigid_cluster.lock_transforms must be a boolean")
+            rigid_cluster = {
+                "name": rc_name,
+                "anchor_match": rc_anchor.strip(),
+                "anchor_side": rc_side,
+                "members": clean_members,
+                "lock_transforms": lock_transforms,
+            }
+
+        child_tweaks: list[dict[str, Any]] | None = None
+        raw_tweaks = data.get("child_tweaks")
+        if raw_tweaks is not None:
+            if (
+                isinstance(raw_tweaks, (str, bytes))
+                or not isinstance(raw_tweaks, Sequence)
+                or not raw_tweaks
+            ):
+                raise ValueError(f"{label}.child_tweaks must be a non-empty list of objects")
+            child_tweaks = []
+            for t_idx, raw_tweak in enumerate(raw_tweaks):
+                t_label = f"{label}.child_tweaks[{t_idx}]"
+                t_data = _require_dict(raw_tweak, t_label)
+                match = t_data.get("match")
+                if not isinstance(match, str) or not match.strip() or "\x00" in match:
+                    raise ValueError(f"{t_label}.match must be a non-empty string")
+                child_tweaks.append(
+                    {
+                        "match": match.strip(),
+                        "rotate_deg": _validate_vec3(
+                            t_data.get("rotate_deg", [0.0, 0.0, 0.0]),
+                            f"{t_label}.rotate_deg",
+                        ),
+                        "offset": _validate_vec3(
+                            t_data.get("offset", [0.0, 0.0, 0.0]),
+                            f"{t_label}.offset",
+                        ),
+                    }
+                )
+
         out: dict[str, Any] = {
             "name": name,
             "type": "blend",
@@ -466,8 +536,12 @@ def _validate_attachment(raw: Any, label: str) -> dict[str, Any]:
             out["rgba"] = rgba
         if material_overrides is not None:
             out["material_overrides"] = material_overrides
+        if child_tweaks is not None:
+            out["child_tweaks"] = child_tweaks
         if ink_backplate is not None:
             out["ink_backplate"] = ink_backplate
+        if rigid_cluster is not None:
+            out["rigid_cluster"] = rigid_cluster
         return out
 
     if att_type == "earrings":
@@ -475,6 +549,9 @@ def _validate_attachment(raw: Any, label: str) -> dict[str, Any]:
         mirror = data.get("mirror", True)
         if not isinstance(mirror, bool):
             raise ValueError(f"{label}.mirror must be a boolean")
+        anchor_to_ears = data.get("anchor_to_ears", False)
+        if not isinstance(anchor_to_ears, bool):
+            raise ValueError(f"{label}.anchor_to_ears must be a boolean")
         raw_drops = data.get("drops")
         if (
             isinstance(raw_drops, (str, bytes))
@@ -486,7 +563,21 @@ def _validate_attachment(raw: Any, label: str) -> dict[str, Any]:
         for idx, d_raw in enumerate(raw_drops):
             d_label = f"{label}.drops[{idx}]"
             d_data = _require_dict(d_raw, d_label)
-            offset = _validate_vec3(d_data.get("offset"), f"{d_label}.offset")
+            anchor = d_data.get("anchor", "offset")
+            if not isinstance(anchor, str) or anchor not in _EARRING_ANCHORS:
+                raise ValueError(
+                    f"{d_label}.anchor must be one of {sorted(_EARRING_ANCHORS)}, got {anchor!r}"
+                )
+            if anchor != "offset" and not anchor_to_ears:
+                raise ValueError(f"{d_label}.anchor={anchor!r} requires anchor_to_ears=True")
+            raw_off = d_data.get("offset")
+            if anchor_to_ears and anchor != "offset" and raw_off is None:
+                offset = [0.0, 0.0, 0.0]
+            else:
+                offset = _validate_vec3(raw_off, f"{d_label}.offset")
+            anchor_shift = _validate_vec3(
+                d_data.get("anchor_shift", [0.0, 0.0, 0.0]), f"{d_label}.anchor_shift"
+            )
             radius = _require_finite_number(
                 d_data.get("radius"),
                 f"{d_label}.radius",
@@ -534,6 +625,8 @@ def _validate_attachment(raw: Any, label: str) -> dict[str, Any]:
             )
             drops.append(
                 {
+                    "anchor": anchor,
+                    "anchor_shift": anchor_shift,
                     "offset": offset,
                     "radius": radius,
                     "thickness": thickness,
@@ -551,6 +644,7 @@ def _validate_attachment(raw: Any, label: str) -> dict[str, Any]:
             "layer": layer,
             "bone": bone,
             "mirror": mirror,
+            "anchor_to_ears": anchor_to_ears,
             "drops": drops,
         }
 
@@ -1006,6 +1100,127 @@ def _validate_attachment(raw: Any, label: str) -> dict[str, Any]:
                 minimum=0.75,
                 maximum=1.55,
             ),
+            "cloak_clearance": _require_finite_number(
+                data.get("cloak_clearance", 0.028),
+                f"{label}.cloak_clearance",
+                minimum=0.0,
+                maximum=0.25,
+            ),
+            "side_shift": _require_finite_number(
+                data.get("side_shift", 0.0),
+                f"{label}.side_shift",
+                minimum=-0.15,
+                maximum=0.15,
+            ),
+            "back_shift": _require_finite_number(
+                data.get("back_shift", 0.0),
+                f"{label}.back_shift",
+                minimum=-0.10,
+                maximum=0.35,
+            ),
+        }
+
+    if att_type == "billowy_sleeves":
+        mirror = data.get("mirror", True)
+        if not isinstance(mirror, bool):
+            raise ValueError(f"{label}.mirror must be a boolean")
+        side = data.get("side", "R")
+        if not isinstance(side, str) or side not in _SIDES:
+            raise ValueError(f"{label}.side must be 'R' or 'L', got {side!r}")
+        raw_trim = data.get("trim_rgba")
+        out = {
+            "name": name,
+            "type": "billowy_sleeves",
+            "layer": layer,
+            "bone": _require_safe_segment(data.get("bone", "upperarm01"), f"{label}.bone"),
+            "mirror": mirror,
+            "side": side,
+            "shoulder_radius": _require_finite_number(
+                data.get("shoulder_radius", 0.056),
+                f"{label}.shoulder_radius",
+                minimum=0.025,
+                maximum=0.12,
+            ),
+            "bicep_radius": _require_finite_number(
+                data.get("bicep_radius", 0.082),
+                f"{label}.bicep_radius",
+                minimum=0.035,
+                maximum=0.16,
+            ),
+            "elbow_radius": _require_finite_number(
+                data.get("elbow_radius", 0.076),
+                f"{label}.elbow_radius",
+                minimum=0.03,
+                maximum=0.14,
+            ),
+            "wrist_radius": _require_finite_number(
+                data.get("wrist_radius", 0.038),
+                f"{label}.wrist_radius",
+                minimum=0.02,
+                maximum=0.09,
+            ),
+            "fold_amp": _require_finite_number(
+                data.get("fold_amp", 0.007),
+                f"{label}.fold_amp",
+                minimum=0.0,
+                maximum=0.025,
+            ),
+            "rgba": _validate_color_rgba(data.get("rgba"), f"{label}.rgba"),
+            "roughness": _validate_roughness(data, label, 0.88),
+        }
+        if raw_trim is not None:
+            out["trim_rgba"] = _validate_color_rgba(raw_trim, f"{label}.trim_rgba")
+        return out
+
+    if att_type == "hand_and_eye_clasp":
+        mirror_thumb = data.get("mirror_thumb", False)
+        if not isinstance(mirror_thumb, bool):
+            raise ValueError(f"{label}.mirror_thumb must be a boolean")
+        raw_bp = data.get("ink_backplate")
+        ink_backplate = (
+            _validate_ink_backplate_spec(raw_bp, f"{label}.ink_backplate")
+            if raw_bp is not None
+            else None
+        )
+        out = {
+            "name": name,
+            "type": "hand_and_eye_clasp",
+            "layer": layer,
+            "bone": _require_safe_segment(data.get("bone", "spine01"), f"{label}.bone"),
+            "offset": _validate_vec3(data.get("offset", [0.0, -0.22, 0.14]), f"{label}.offset"),
+            "rotation_deg": _validate_vec3(
+                data.get("rotation_deg", [0.0, 0.0, 0.0]), f"{label}.rotation_deg"
+            ),
+            "scale": _require_finite_number(
+                data.get("scale", 1.15), f"{label}.scale", exclusive_min=0.0, maximum=10.0
+            ),
+            "mirror_thumb": mirror_thumb,
+        }
+        if ink_backplate is not None:
+            out["ink_backplate"] = ink_backplate
+        return out
+
+    if att_type == "brow_scar":
+        side = data.get("side", "R")
+        if not isinstance(side, str) or side not in _SIDES:
+            raise ValueError(f"{label}.side must be 'R' or 'L', got {side!r}")
+        include_cheek_cuts = data.get("include_cheek_cuts", True)
+        if not isinstance(include_cheek_cuts, bool):
+            raise ValueError(f"{label}.include_cheek_cuts must be a boolean")
+        return {
+            "name": name,
+            "type": "brow_scar",
+            "layer": layer,
+            "bone": _require_safe_segment(data.get("bone", "head"), f"{label}.bone"),
+            "side": side,
+            "rgba": _validate_color_rgba(
+                data.get("rgba", [0.44, 0.36, 0.32, 1.0]), f"{label}.rgba"
+            ),
+            "roughness": _validate_roughness(data, label, 0.88),
+            "scale": _require_finite_number(
+                data.get("scale", 1.0), f"{label}.scale", exclusive_min=0.2, maximum=3.0
+            ),
+            "include_cheek_cuts": include_cheek_cuts,
         }
 
     if att_type == "coat_skirt":
@@ -1144,6 +1359,10 @@ def _validate_hero(actor: str, raw: Any) -> dict[str, Any]:
         if not isinstance(sweep_back, bool):
             raise ValueError(f"{label}.hair.sweep_back must be a boolean")
         hair["sweep_back"] = sweep_back
+        raw_tuck_crown = data["hair"].get("tuck_under_hat", False)
+        if not isinstance(raw_tuck_crown, bool):
+            raise ValueError(f"{label}.hair.tuck_under_hat must be a boolean")
+        hair["tuck_under_hat"] = raw_tuck_crown
 
     clothes: list[dict[str, Any]] = []
     if data.get("clothes") is not None:
@@ -1175,6 +1394,29 @@ def _validate_hero(actor: str, raw: Any) -> dict[str, Any]:
             if not isinstance(tint_texture, bool):
                 raise ValueError(f"{c_label}.tint_texture must be a boolean")
             entry["tint_texture"] = tint_texture
+            raw_round_beard = c_data.get("round_beard")
+            if raw_round_beard is not None:
+                rb = _require_dict(raw_round_beard, f"{c_label}.round_beard")
+                entry["round_beard"] = {
+                    "lower_width_scale": _require_finite_number(
+                        rb.get("lower_width_scale", 1.28),
+                        f"{c_label}.round_beard.lower_width_scale",
+                        minimum=1.0,
+                        maximum=2.0,
+                    ),
+                    "chin_lift_m": _require_finite_number(
+                        rb.get("chin_lift_m", 0.014),
+                        f"{c_label}.round_beard.chin_lift_m",
+                        minimum=0.0,
+                        maximum=0.08,
+                    ),
+                    "lower_fraction": _require_finite_number(
+                        rb.get("lower_fraction", 0.65),
+                        f"{c_label}.round_beard.lower_fraction",
+                        exclusive_min=0.0,
+                        maximum=1.0,
+                    ),
+                }
             clothes.append(entry)
 
     attachments: list[dict[str, Any]] = []
@@ -2632,6 +2874,32 @@ def _tuck_hair_behind_ears(hair_obj: Any, rig: Any) -> int:
     return moved
 
 
+def _tuck_hair_under_hat(hair_obj: Any, rig: Any) -> int:
+    """Pull upper-temple hair vertices slightly inward so strands never pierce a fitted hatband."""
+    head_bone = _resolve_rig_bone(rig, "head")
+    head_local = rig.data.bones[head_bone].head_local
+    hx, hy, hz = float(head_local[0]), float(head_local[1]), float(head_local[2])
+    data = getattr(hair_obj, "data", None)
+    verts = getattr(data, "vertices", None)
+    if verts is None:
+        return 0
+    moved = 0
+    for v in verts:
+        rz = v.co.z - hz
+        if rz <= 0.055:
+            continue
+        w = _smoothstep(0.055, 0.11, rz)
+        rx = v.co.x - hx
+        ry = v.co.y - hy
+        shrink = 1.0 - 0.24 * w
+        v.co.x = hx + rx * shrink
+        v.co.y = hy + ry * shrink
+        moved += 1
+    if hasattr(data, "update"):
+        data.update()
+    return moved
+
+
 def _sweep_hair_off_forehead(hair_obj: Any, rig: Any) -> int:
     """Sweep forward-hanging forehead bang vertices back and up off the brow."""
     head_bone = _resolve_rig_bone(rig, "head")
@@ -2855,9 +3123,9 @@ def _build_scarf_mesh(
             radial = Vector((cos_u, sin_u, 0.0)).normalized()
             tab_len = fringe_len * (0.85 + 0.25 * abs(math.sin(7.0 * u)))
             # Anchor p_top strictly inside the lower-outer collar tube cross-section
-            # (r_flat = 0.62 * minor_r, z_tall = 1.32 * minor_r) so tabs attach cleanly.
+            # (r_flat = 0.62 * minor_r, z_tall = 1.32 * minor_r) so tabs hang naturally straight down.
             p_top = bottom_v + radial * (minor_r * 0.16) + Vector((0.0, 0.0, minor_r * 0.45))
-            p_bot = bottom_v + radial * (minor_r * 0.88) + Vector((0.0, 0.0, -tab_len))
+            p_bot = bottom_v + radial * (minor_r * 0.34) + Vector((0.0, 0.0, -tab_len))
             t_quad = [
                 bm.verts.new(p_top - tang * fringe_half_w - radial * fringe_thick),
                 bm.verts.new(p_top + tang * fringe_half_w - radial * fringe_thick),
@@ -3298,12 +3566,57 @@ def _add_hook_bmesh(
         face.material_index = mat_index
 
 
+def _measure_ear_anchors(
+    rig: Any,
+    body_obj: Any,
+) -> dict[str, dict[str, Any]] | None:
+    """Measure evaluated lobe and outer ear-tip coordinates in rig-local space for L/R ears."""
+    import bpy
+    from mathutils import Vector
+
+    if body_obj is None or getattr(body_obj, "type", None) != "MESH":
+        return None
+    vg = body_obj.vertex_groups.get("ears")
+    if vg is None:
+        return None
+    bpy.context.view_layer.update()
+    depsgraph = bpy.context.evaluated_depsgraph_get()
+    eval_body = body_obj.evaluated_get(depsgraph)
+    eval_mesh = eval_body.to_mesh()
+    rig_inv = rig.matrix_world.inverted()
+    to_rig = rig_inv @ eval_body.matrix_world
+    pts_by_side: dict[str, list[Any]] = {"L": [], "R": []}
+    try:
+        for vert in eval_mesh.vertices:
+            for grp in vert.groups:
+                if grp.group == vg.index and grp.weight > 0.25:
+                    pt = to_rig @ vert.co
+                    pts_by_side["L" if pt.x >= 0.0 else "R"].append(pt)
+                    break
+    finally:
+        eval_body.to_mesh_clear()
+    if not pts_by_side["L"] or not pts_by_side["R"]:
+        return None
+    anchors: dict[str, dict[str, Any]] = {}
+    for side in ("L", "R"):
+        pts = pts_by_side[side]
+        tip = max(pts, key=lambda p: abs(p.x))
+        lobe = min(pts, key=lambda p: p.z)
+        anchors[side] = {
+            "tip": Vector((tip.x, tip.y, tip.z)),
+            "lobe": Vector((lobe.x, lobe.y, lobe.z)),
+        }
+    return anchors
+
+
 def _build_earrings_mesh(
     name: str,
     rig: Any,
     bone_name: str,
     spec: Mapping[str, Any],
     collection: Any,
+    *,
+    body_obj: Any = None,
 ) -> Any:
     import bmesh
     from mathutils import Vector
@@ -3311,6 +3624,17 @@ def _build_earrings_mesh(
     resolved_bone = _resolve_rig_bone(rig, bone_name)
     pb = rig.pose.bones.get(resolved_bone)
     bone_local_head = Vector(pb.head) if pb is not None else Vector((0.0, 0.0, 0.0))
+    # rig.data.bones.head_local is in armature local space (same units as rig-local points)
+    arm_data_bone = rig.data.bones.get(resolved_bone)
+    if arm_data_bone is not None:
+        bone_local_head = Vector(arm_data_bone.head_local)
+
+    anchor_to_ears = bool(spec.get("anchor_to_ears", False))
+    ear_anchors = _measure_ear_anchors(rig, body_obj) if anchor_to_ears else None
+    if anchor_to_ears and ear_anchors is None:
+        raise ValueError(
+            f"{name}: anchor_to_ears=True requires a body mesh with an 'ears' vertex group"
+        )
 
     bm = bmesh.new()
     materials: list[Any] = []
@@ -3348,7 +3672,9 @@ def _build_earrings_mesh(
 
     mirror = bool(spec.get("mirror", True))
     for drop in spec["drops"]:
-        ox, oy, oz = (float(c) for c in drop["offset"])
+        anchor_kind = str(drop.get("anchor", "offset"))
+        ax, ay, az = (float(c) for c in drop.get("anchor_shift", (0.0, 0.0, 0.0)))
+        ox, oy, oz = (float(c) for c in drop.get("offset", (0.0, 0.0, 0.0)))
         radius = float(drop["radius"])
         raw_thickness = drop.get("thickness")
         thickness = (
@@ -3370,26 +3696,53 @@ def _build_earrings_mesh(
             else None
         )
 
-        x_signs = (1.0, -1.0) if (mirror and ox != 0.0) else (1.0,)
-        for sx in x_signs:
-            local_center = bone_local_head + Vector((ox * sx, oy, oz))
-            if shape == "coin":
-                z_top = _add_coin_bmesh(bm, local_center, radius, thickness, drop_mat_idx)
-            elif shape == "teardrop":
-                z_top = _add_teardrop_bmesh(bm, local_center, radius, drop_mat_idx)
-            else:
-                raise ValueError(f"Unsupported earring drop shape: {shape!r}")
-
-            if hook_mat_idx is not None and hook_length > 0.0:
-                _add_hook_bmesh(
-                    bm,
-                    local_center.x,
-                    local_center.y,
-                    z_top,
-                    hook_length,
-                    radius,
-                    hook_mat_idx,
+        drop_h = radius if shape == "coin" else radius * 1.45
+        if anchor_kind != "offset" and ear_anchors is not None:
+            sides = ("L", "R") if mirror else ("L",)
+            for side in sides:
+                sx = 1.0 if side == "L" else -1.0
+                anchor_pt = ear_anchors[side][anchor_kind] + Vector((ax * sx, ay, az))
+                # Seat hook top slightly inside the ear mesh (0.0018m) so zero gap opens in 3/4 view.
+                local_center = Vector(
+                    (anchor_pt.x, anchor_pt.y, anchor_pt.z - hook_length - drop_h + 0.0018)
                 )
+                if shape == "coin":
+                    z_top = _add_coin_bmesh(bm, local_center, radius, thickness, drop_mat_idx)
+                elif shape == "teardrop":
+                    z_top = _add_teardrop_bmesh(bm, local_center, radius, drop_mat_idx)
+                else:
+                    raise ValueError(f"Unsupported earring drop shape: {shape!r}")
+                if hook_mat_idx is not None and hook_length > 0.0:
+                    _add_hook_bmesh(
+                        bm,
+                        local_center.x,
+                        local_center.y,
+                        z_top,
+                        hook_length,
+                        radius,
+                        hook_mat_idx,
+                    )
+        else:
+            x_signs = (1.0, -1.0) if (mirror and ox != 0.0) else (1.0,)
+            for sx in x_signs:
+                local_center = bone_local_head + Vector((ox * sx, oy, oz))
+                if shape == "coin":
+                    z_top = _add_coin_bmesh(bm, local_center, radius, thickness, drop_mat_idx)
+                elif shape == "teardrop":
+                    z_top = _add_teardrop_bmesh(bm, local_center, radius, drop_mat_idx)
+                else:
+                    raise ValueError(f"Unsupported earring drop shape: {shape!r}")
+
+                if hook_mat_idx is not None and hook_length > 0.0:
+                    _add_hook_bmesh(
+                        bm,
+                        local_center.x,
+                        local_center.y,
+                        z_top,
+                        hook_length,
+                        radius,
+                        hook_mat_idx,
+                    )
 
     if pb is not None:
         bmesh.ops.transform(bm, matrix=rig.matrix_world, verts=bm.verts)
@@ -3761,14 +4114,37 @@ def _build_bodice_ornaments_mesh(
     return obj
 
 
+def _cloak_back_max_y(
+    cloak_objs: Sequence[Any],
+    center_x: float,
+    z_min: float,
+    z_max: float,
+    x_half_span: float = 0.28,
+) -> float | None:
+    """Measure the rearmost (+Y) world coordinate of outerwear cloaks within a Z/X band."""
+    max_y: float | None = None
+    for cobj in cloak_objs:
+        if getattr(cobj, "type", None) != "MESH" or getattr(cobj, "data", None) is None:
+            continue
+        mw = cobj.matrix_world
+        for v in cobj.data.vertices:
+            pt = mw @ v.co
+            if z_min <= pt.z <= z_max and abs(pt.x - center_x) <= x_half_span:
+                if max_y is None or pt.y > max_y:
+                    max_y = float(pt.y)
+    return max_y
+
+
 def _build_archery_carry_mesh(
     name: str,
     rig: Any,
     bone_name: str,
     spec: Mapping[str, Any],
     collection: Any,
+    *,
+    cloak_objs: Sequence[Any] = (),
 ) -> Any:
-    """Build back quiver with protruding arrows and outer recurve bow on one side."""
+    """Build back quiver with protruding arrows and outer recurve bow clearing any worn cloak."""
     import bmesh
     from mathutils import Vector
 
@@ -3780,18 +4156,34 @@ def _build_archery_carry_mesh(
     s_sign = 1.0 if side == "L" else -1.0
     quiver_len = float(spec["quiver_length"])
     bow_len = float(spec["bow_length"])
+    cloak_clearance = float(spec.get("cloak_clearance", 0.028))
+    side_shift = float(spec.get("side_shift", 0.0))
+    back_shift = float(spec.get("back_shift", 0.0))
 
     bm = bmesh.new()
 
+    q_top_z = spine_tail.z + 0.045
+    q_bot_z = q_top_z - quiver_len * 0.90
+    q_top_y = spine_head.y + 0.135 + back_shift
+    q_bot_y = spine_head.y + 0.175 + back_shift
+    z_grip = spine_head.z - 0.08
+    bow_y_base = spine_head.y + 0.165 + back_shift
+
+    if cloak_objs:
+        # Measure upper and lower torso cloak surfaces so quiver and bow ride cleanly outside the drape.
+        upper_back = _cloak_back_max_y(cloak_objs, spine_head.x, q_top_z - 0.18, q_top_z + 0.06, x_half_span=0.28)
+        lower_back = _cloak_back_max_y(cloak_objs, spine_head.x, q_bot_z - 0.06, q_bot_z + 0.22, x_half_span=0.28)
+        bow_back = _cloak_back_max_y(cloak_objs, spine_head.x, z_grip - bow_len * 0.35, z_grip + bow_len * 0.35, x_half_span=0.30)
+        if upper_back is not None:
+            q_top_y = max(q_top_y, upper_back + cloak_clearance + 0.043)
+        if lower_back is not None:
+            q_bot_y = max(q_bot_y, lower_back + cloak_clearance + 0.028)
+        if bow_back is not None:
+            bow_y_base = max(bow_y_base, bow_back + cloak_clearance + 0.022)
+
     # 1. Diagonal leather quiver behind upper back (+Y), top opening above shoulder.
-    q_top = Vector((spine_head.x + s_sign * 0.145, spine_head.y + 0.135, spine_tail.z + 0.040))
-    q_bot = Vector(
-        (
-            spine_head.x - s_sign * 0.085,
-            spine_head.y + 0.175,
-            q_top.z - quiver_len * 0.90,
-        )
-    )
+    q_top = Vector((spine_head.x + s_sign * (0.145 + side_shift), q_top_y, q_top_z))
+    q_bot = Vector((spine_head.x - s_sign * 0.085, q_bot_y, q_bot_z))
     q_axis = (q_top - q_bot).normalized()
     q_pts = [q_bot.lerp(q_top, i / 10) for i in range(11)]
     q_radii = [0.024 + 0.014 * (i / 10) for i in range(11)]
@@ -3830,17 +4222,16 @@ def _build_archery_carry_mesh(
             n_ring=6,
         )
 
-    # 3. Curved wooden recurve bow slung vertically OUTSIDE the quiver.
-    x_grip = spine_head.x + s_sign * 0.215
-    y_grip = spine_head.y + 0.165
-    z_grip = spine_head.z - 0.08
+    # 3. Curved wooden recurve bow slung vertically OUTSIDE the quiver and cloak.
+    x_grip = spine_head.x + s_sign * (0.215 + side_shift)
+    y_grip = max(bow_y_base, max(q_top_y, q_bot_y) + 0.018)
     n_bow = 28
     bow_pts: list[Any] = []
     bow_radii: list[tuple[float, float]] = []
     for k in range(n_bow + 1):
         u = -1.0 + 2.0 * (k / n_bow)
         z_b = z_grip + u * (bow_len * 0.48)
-        y_b = y_grip + 0.095 * (u * u) - 0.130 * (abs(u) ** 6)
+        y_b = y_grip + 0.095 * (u * u) - 0.115 * (abs(u) ** 6)
         x_b = x_grip + s_sign * (0.045 * (u * u) - 0.012 * u)
         bow_pts.append(Vector((x_b, y_b, z_b)))
         taper = 1.0 - 0.48 * (abs(u) ** 1.4)
@@ -3884,6 +4275,394 @@ def _build_archery_carry_mesh(
     )
     _parent_to_bone(obj, rig, resolved_bone)
     return obj
+
+
+def _build_billowy_sleeves_mesh(
+    name: str,
+    rig: Any,
+    spec: Mapping[str, Any],
+    collection: Any,
+) -> list[Any]:
+    """Build closed-manifold gathered billowy sleeves skinned to upper/lower arm bones."""
+    import bmesh
+    from mathutils import Vector
+
+    sides = ("L", "R") if spec.get("mirror", True) else (str(spec.get("side", "R")),)
+    sh_r = float(spec["shoulder_radius"])
+    bi_r = float(spec["bicep_radius"])
+    el_r = float(spec["elbow_radius"])
+    wr_r = float(spec["wrist_radius"])
+    fold_amp = float(spec["fold_amp"])
+    roughness = float(spec["roughness"])
+    trim_rgba = spec.get("trim_rgba")
+    has_trim = trim_rgba is not None
+
+    mat_main = _make_matte_material(f"{name}_mat", spec["rgba"], roughness=roughness)
+    mat_trim = (
+        _make_matte_material(f"{name}_trim_mat", trim_rgba, roughness=max(0.55, roughness - 0.1))
+        if has_trim
+        else None
+    )
+
+    created: list[Any] = []
+    n_seg = 24
+    for side in sides:
+        sgn = 1.0 if side == "L" else -1.0
+        b_upper_name = _resolve_rig_bone(rig, f"upperarm01.{side}")
+        b_lower_name = _resolve_rig_bone(rig, f"lowerarm01.{side}")
+        b_fore_name = _resolve_rig_bone(rig, f"lowerarm02.{side}")
+
+        p_sh = _bone_world_head(rig, b_upper_name)
+        p_el = _bone_world_head(rig, b_lower_name)
+        p_wr = _bone_world_tail(rig, b_fore_name)
+
+        # Tuck root slightly inward/upward into armhole so zero open edge appears.
+        p_sh_tuck = p_sh + Vector((-0.028 * sgn, 0.0, 0.024))
+        knots = [
+            (0.00, p_sh_tuck, sh_r * 0.85),
+            (0.07, p_sh_tuck.lerp(p_el, 0.10), sh_r * 1.12),
+            (0.22, p_sh.lerp(p_el, 0.34), bi_r * 0.96),
+            (0.38, p_sh.lerp(p_el, 0.68), bi_r),
+            (0.52, p_el, el_r),
+            (0.68, p_el.lerp(p_wr, 0.34), el_r * 0.92),
+            (0.84, p_el.lerp(p_wr, 0.72), bi_r * 0.94),
+            (0.94, p_el.lerp(p_wr, 0.91), wr_r * 1.28),
+            (1.00, p_wr, wr_r),
+        ]
+
+        bm = bmesh.new()
+        rings: list[list[Any]] = []
+        ring_ts: list[float] = []
+        for ri, (t, center, base_r) in enumerate(knots):
+            if ri == 0:
+                tangent = (knots[1][1] - center).normalized()
+            elif ri == len(knots) - 1:
+                tangent = (center - knots[-2][1]).normalized()
+            else:
+                tangent = (knots[ri + 1][1] - knots[ri - 1][1]).normalized()
+            up_ref = Vector((0.0, 0.0, 1.0)) if abs(tangent.z) < 0.9 else Vector((1.0, 0.0, 0.0))
+            u = tangent.cross(up_ref).normalized()
+            v = tangent.cross(u).normalized()
+            amp = fold_amp if 0.08 < t < 0.94 else fold_amp * 0.25
+            ring: list[Any] = []
+            for si in range(n_seg):
+                ang = 2.0 * math.pi * si / n_seg
+                ripple = amp * math.sin(6.0 * ang + t * 5.0 * sgn) + (amp * 0.45) * math.cos(
+                    3.0 * ang - t * 3.0
+                )
+                r = base_r + ripple
+                ring.append(bm.verts.new(center + (u * math.cos(ang) + v * math.sin(ang)) * r))
+            rings.append(ring)
+            ring_ts.append(t)
+
+        for ri in range(len(rings) - 1):
+            r0, r1 = rings[ri], rings[ri + 1]
+            is_cuff = has_trim and ring_ts[ri] >= 0.92
+            for si in range(n_seg):
+                sn = (si + 1) % n_seg
+                f = bm.faces.new((r0[si], r0[sn], r1[sn], r1[si]))
+                f.material_index = 1 if is_cuff else 0
+        bm.faces.new(rings[0][::-1]).material_index = 0
+        bm.faces.new(rings[-1]).material_index = 1 if has_trim else 0
+
+        bmesh.ops.recalc_face_normals(bm, faces=bm.faces)
+        obj = _create_bmesh_object(f"{name}_{side}", bm, collection)
+        for poly in obj.data.polygons:
+            poly.use_smooth = True
+        obj.data.materials.append(mat_main)
+        if mat_trim is not None:
+            obj.data.materials.append(mat_trim)
+
+        # Skin sleeve smoothly to upperarm01 / lowerarm01 / lowerarm02 so arbitrary poses never clip.
+        vg_up = obj.vertex_groups.new(name=b_upper_name)
+        vg_lo = obj.vertex_groups.new(name=b_lower_name)
+        vg_fa = obj.vertex_groups.new(name=b_fore_name)
+        for ri, t in enumerate(ring_ts):
+            indices = [ri * n_seg + si for si in range(n_seg)]
+            if t <= 0.40:
+                w_up, w_lo, w_fa = 1.0, 0.0, 0.0
+            elif t <= 0.62:
+                blend = _smoothstep(0.40, 0.62, t)
+                w_up, w_lo, w_fa = 1.0 - blend, blend, 0.0
+            elif t <= 0.80:
+                blend = _smoothstep(0.62, 0.80, t)
+                w_up, w_lo, w_fa = 0.0, 1.0 - blend, blend
+            else:
+                w_up, w_lo, w_fa = 0.0, 0.0, 1.0
+            if w_up > 0.0:
+                vg_up.add(indices, w_up, "REPLACE")
+            if w_lo > 0.0:
+                vg_lo.add(indices, w_lo, "REPLACE")
+            if w_fa > 0.0:
+                vg_fa.add(indices, w_fa, "REPLACE")
+
+        obj.parent = rig
+        obj.matrix_parent_inverse = rig.matrix_world.inverted()
+        arm_mod = obj.modifiers.new("SleeveArmature", "ARMATURE")
+        arm_mod.object = rig
+        created.append(obj)
+    return created
+
+
+def _build_brow_scar_mesh(
+    name: str,
+    rig: Any,
+    bone_name: str,
+    spec: Mapping[str, Any],
+    collection: Any,
+    *,
+    body_obj: Any = None,
+    eyebrow_obj: Any = None,
+) -> Any:
+    """Build a surface-projected crossed X-scar above one brow (with optional sub-eye/cheek cuts)."""
+    import bpy
+    import bmesh
+    from mathutils import Vector
+    from mathutils.bvhtree import BVHTree
+
+    resolved_bone = _resolve_rig_bone(rig, bone_name)
+    side = str(spec.get("side", "R"))
+    sx = -1.0 if side == "R" else 1.0
+    scale_val = float(spec.get("scale", 1.0))
+    include_cheek_cuts = bool(spec.get("include_cheek_cuts", True))
+
+    bpy.context.view_layer.update()
+    depsgraph = bpy.context.evaluated_depsgraph_get()
+    head_head = _bone_world_head(rig, resolved_bone)
+
+    # Anchor above the anatomical brow center using eyebrow mesh if available.
+    brow_center = head_head + Vector((sx * 0.028, -0.105, 0.095))
+    brow_z = brow_center.z
+    if eyebrow_obj is not None and getattr(eyebrow_obj, "data", None) is not None:
+        side_pts = [
+            eyebrow_obj.matrix_world @ v.co
+            for v in eyebrow_obj.data.vertices
+            if (eyebrow_obj.matrix_world @ v.co).x * sx > 0.005
+        ]
+        if side_pts:
+            brow_center = sum(side_pts, Vector()) / len(side_pts)
+            brow_z = max(p.z for p in side_pts)
+
+    tree: Any = None
+    if body_obj is not None and getattr(body_obj, "type", None) == "MESH":
+        eval_body = body_obj.evaluated_get(depsgraph)
+        bm_body = bmesh.new()
+        try:
+            bm_body.from_object(eval_body, depsgraph)
+            bm_body.transform(eval_body.matrix_world)
+            tree = BVHTree.FromBMesh(bm_body)
+        finally:
+            bm_body.free()
+
+    def _project_skin(pt: Any) -> tuple[Any, Any]:
+        if tree is not None:
+            loc, norm, _, _ = tree.find_nearest(pt)
+            if loc is not None and norm is not None:
+                n = norm.normalized()
+                if n.y > 0.0:
+                    n = -n
+                return loc + n * 0.0014, n
+        return pt, Vector((0.0, -1.0, 0.0))
+
+    bm = bmesh.new()
+
+    def _add_ribbon(p0: Any, p1: Any, half_w: float, samples: int = 8) -> None:
+        left_v: list[Any] = []
+        right_v: list[Any] = []
+        for i in range(samples + 1):
+            t = i / samples
+            base_pt = p0.lerp(p1, t)
+            surf_pt, norm = _project_skin(base_pt)
+            tangent = (p1 - p0).normalized()
+            side_vec = tangent.cross(norm)
+            if side_vec.length < 1e-6:
+                side_vec = Vector((1.0, 0.0, 0.0))
+            side_vec.normalize()
+            taper = math.sin(math.pi * max(0.08, min(0.92, t))) ** 0.45
+            hw = half_w * taper
+            left_v.append(bm.verts.new(surf_pt - side_vec * hw))
+            right_v.append(bm.verts.new(surf_pt + side_vec * hw))
+        for i in range(samples):
+            bm.faces.new((left_v[i], right_v[i], right_v[i + 1], left_v[i + 1]))
+
+    cx = brow_center.x
+    cy = brow_center.y - 0.015
+    cz = brow_z + 0.020 * scale_val
+    span_x = 0.014 * scale_val
+    span_z = 0.018 * scale_val
+    _add_ribbon(
+        Vector((cx - span_x, cy, cz - span_z)),
+        Vector((cx + span_x, cy, cz + span_z)),
+        0.0018 * scale_val,
+    )
+    _add_ribbon(
+        Vector((cx - span_x, cy, cz + span_z)),
+        Vector((cx + span_x, cy, cz - span_z)),
+        0.0018 * scale_val,
+    )
+
+    if include_cheek_cuts:
+        # Short vertical cut beneath the lower eyelid and slanted cheek scratch (never overlapping the eye).
+        _add_ribbon(
+            Vector((cx - sx * 0.004 * scale_val, cy, brow_z - 0.036 * scale_val)),
+            Vector((cx + sx * 0.006 * scale_val, cy, brow_z - 0.064 * scale_val)),
+            0.0012 * scale_val,
+            samples=5,
+        )
+        _add_ribbon(
+            Vector((cx + sx * 0.014 * scale_val, cy + 0.010, brow_z - 0.038 * scale_val)),
+            Vector((cx + sx * 0.022 * scale_val, cy + 0.016, brow_z - 0.072 * scale_val)),
+            0.0012 * scale_val,
+            samples=5,
+        )
+
+    bmesh.ops.recalc_face_normals(bm, faces=bm.faces)
+    obj = _create_bmesh_object(name, bm, collection)
+    obj.data.materials.append(
+        _make_matte_material(f"{name}_mat", spec["rgba"], roughness=float(spec["roughness"]))
+    )
+    _parent_to_bone(obj, rig, resolved_bone)
+    return obj
+
+
+def _assemble_rigid_cluster(
+    appended: list[Any],
+    cluster_cfg: Mapping[str, Any],
+    collection: Any,
+) -> Any:
+    """Group matching member meshes (and their _InkBackplate children) under one locked pivot empty on the anchor."""
+    import bpy
+    from mathutils import Vector
+
+    anchor_needle = str(cluster_cfg["anchor_match"]).casefold()
+    anchor_objs = [
+        obj
+        for obj in appended
+        if getattr(obj, "type", None) == "MESH" and anchor_needle in obj.name.casefold()
+    ]
+    if not anchor_objs:
+        raise ValueError(
+            f"rigid_cluster anchor_match {cluster_cfg['anchor_match']!r} matched no appended meshes"
+        )
+    anchor_obj = anchor_objs[0]
+
+    bpy.context.view_layer.update()
+    anchor_pts = [anchor_obj.matrix_world @ v.co for v in anchor_obj.data.vertices]
+    if not anchor_pts:
+        pivot_w = anchor_obj.matrix_world.translation.copy()
+    elif cluster_cfg.get("anchor_side") == "R":
+        min_x = min(p.x for p in anchor_pts)
+        side_pts = [p for p in anchor_pts if p.x <= min_x + 0.018]
+        pivot_w = sum(side_pts, Vector()) / len(side_pts)
+    elif cluster_cfg.get("anchor_side") == "L":
+        max_x = max(p.x for p in anchor_pts)
+        side_pts = [p for p in anchor_pts if p.x >= max_x - 0.018]
+        pivot_w = sum(side_pts, Vector()) / len(side_pts)
+    else:
+        pivot_w = sum(anchor_pts, Vector()) / len(anchor_pts)
+
+    member_needles = tuple(str(m).casefold() for m in cluster_cfg["members"])
+    members = [
+        obj
+        for obj in appended
+        if getattr(obj, "type", None) == "MESH"
+        and any(n in obj.name.casefold() for n in member_needles)
+    ]
+    if not members:
+        raise ValueError(
+            f"rigid_cluster members {list(cluster_cfg['members'])!r} matched no appended meshes"
+        )
+    member_set = set(members)
+    # Include any direct child (e.g. generated _InkBackplate) attached to a matched member.
+    for obj in list(members):
+        for child in list(getattr(obj, "children", ())):
+            if child not in member_set:
+                members.append(child)
+                member_set.add(child)
+
+    assembly = bpy.data.objects.new(str(cluster_cfg["name"]), None)
+    assembly.empty_display_type = "PLAIN_AXES"
+    assembly.empty_display_size = 0.025
+    collection.objects.link(assembly)
+    assembly.matrix_world.translation = pivot_w
+    bpy.context.view_layer.update()
+
+    # Parent the rigid assembly directly to the anchor mesh (e.g. hatband rope knot) preserving world coords.
+    assembly_mw = assembly.matrix_world.copy()
+    assembly.parent = anchor_obj
+    assembly.matrix_parent_inverse = anchor_obj.matrix_world.inverted()
+    assembly.matrix_world = assembly_mw
+
+    lock = bool(cluster_cfg.get("lock_transforms", True))
+    if lock:
+        assembly.lock_location = (True, True, True)
+        assembly.lock_rotation = (True, True, True)
+        assembly.lock_scale = (True, True, True)
+
+    inv_assembly = assembly.matrix_world.inverted()
+    for obj in members:
+        # Preserve relative parent-child hierarchy when a child already belongs to another member in the set.
+        if obj.parent in member_set:
+            if lock:
+                obj.lock_location = (True, True, True)
+                obj.lock_rotation = (True, True, True)
+                obj.lock_scale = (True, True, True)
+            continue
+        omw = obj.matrix_world.copy()
+        obj.parent = assembly
+        obj.matrix_parent_inverse = inv_assembly
+        obj.matrix_world = omw
+        if lock:
+            obj.lock_location = (True, True, True)
+            obj.lock_rotation = (True, True, True)
+            obj.lock_scale = (True, True, True)
+
+    bpy.context.view_layer.update()
+    appended.append(assembly)
+    return assembly
+
+
+def _apply_child_tweaks(appended: Sequence[Any], tweaks: Sequence[Mapping[str, Any]]) -> None:
+    """Rotate matching appended meshes around their evaluated centroid and translate in world space."""
+    import bpy
+    from mathutils import Euler, Matrix, Vector
+
+    bpy.context.view_layer.update()
+    for tweak in tweaks:
+        needle = str(tweak["match"]).casefold()
+        targets = [
+            obj
+            for obj in appended
+            if getattr(obj, "type", None) == "MESH" and needle in obj.name.casefold()
+        ]
+        if not targets:
+            warnings.warn(
+                f"child_tweaks match {tweak['match']!r} matched no appended meshes",
+                UserWarning,
+                stacklevel=2,
+            )
+            continue
+        all_pts: list[Any] = []
+        for obj in targets:
+            mw = obj.matrix_world
+            all_pts.extend(mw @ v.co for v in obj.data.vertices)
+        if not all_pts:
+            continue
+        pivot_w = sum(all_pts, Vector()) / len(all_pts)
+        rx, ry, rz = (math.radians(float(a)) for a in tweak["rotate_deg"])
+        ox, oy, oz = (float(c) for c in tweak["offset"])
+        delta_w = (
+            Matrix.Translation(pivot_w + Vector((ox, oy, oz)))
+            @ Euler((rx, ry, rz), "XYZ").to_matrix().to_4x4()
+            @ Matrix.Translation(-pivot_w)
+        )
+        for obj in targets:
+            omw = obj.matrix_world.copy()
+            omw_inv = omw.inverted()
+            for vert in obj.data.vertices:
+                vert.co = omw_inv @ (delta_w @ (omw @ vert.co))
+            obj.data.update()
+    bpy.context.view_layer.update()
 
 
 def _strip_drivers(datablock: Any) -> None:
@@ -4540,6 +5319,9 @@ def _append_blend_attachment(
     if spec.get("material_overrides"):
         _apply_blend_material_overrides(appended, spec["material_overrides"])
 
+    if spec.get("child_tweaks"):
+        _apply_child_tweaks(appended, spec["child_tweaks"])
+
     raw_backplate = spec.get("ink_backplate")
     if raw_backplate is not None:
         import bmesh
@@ -4584,6 +5366,9 @@ def _append_blend_attachment(
                 if effective_lift_m != 0.0:
                     lifted_obj_names.add(src_obj.name)
                 appended.append(bp_obj)
+
+    if spec.get("rigid_cluster") is not None:
+        _assemble_rigid_cluster(appended, spec["rigid_cluster"], collection)
 
     return appended
 
@@ -4750,6 +5535,8 @@ def _render_turnaround(
     actor: str,
     height_meters: float,
     out_path: Path,
+    *,
+    view_preset: str = "default",
 ) -> Path:
     import bpy
     from mathutils import Vector
@@ -4807,42 +5594,54 @@ def _render_turnaround(
         scene.cycles.samples = 12
         scene.cycles.use_denoising = True
         scene.cycles.max_bounces = 4
-        scene.render.resolution_x = 512
-        scene.render.resolution_y = 512
+        scene.render.resolution_x = 640 if view_preset == "4angle" else 512
+        scene.render.resolution_y = 640 if view_preset == "4angle" else 512
         scene.render.resolution_percentage = 100
         scene.render.image_settings.file_format = "PNG"
         scene.render.image_settings.color_mode = "RGBA"
         scene.render.film_transparent = False
 
         # Distance for 50mm lens on 36x36 sensor: visible height = d * (36 / 50) = 0.72 * d.
-        d_full = (1.25 * height_meters) / 0.72
+        d_full = (1.28 * height_meters) / 0.72
         d_bust = (0.42 * height_meters) / 0.72
         full_target = Vector((0.0, 0.0, height_meters * 0.50))
         bust_target = Vector((0.0, 0.0, height_meters * 0.87))
         diag = math.sqrt(0.5)
 
-        views = (
-            (
-                "front",
-                Vector((0.0, -d_full, height_meters * 0.52)),
-                full_target,
-            ),
-            (
-                "three_quarter",
-                Vector((-d_full * diag, -d_full * diag, height_meters * 0.52)),
-                full_target,
-            ),
-            (
-                "rear",
-                Vector((0.0, d_full, height_meters * 0.52)),
-                full_target,
-            ),
-            (
-                "bust",
-                Vector((d_bust * math.sin(math.radians(38.0)), -d_bust * math.cos(math.radians(38.0)), height_meters * 0.89)),
-                bust_target,
-            ),
-        )
+        if view_preset == "4angle":
+            def _az_loc(deg: float) -> Any:
+                rad = math.radians(deg)
+                return Vector((d_full * math.sin(rad), -d_full * math.cos(rad), height_meters * 0.52))
+
+            views = (
+                ("front_0", _az_loc(0.0), full_target),
+                ("left_34_p45", _az_loc(45.0), full_target),
+                ("right_34_m45", _az_loc(-45.0), full_target),
+                ("rear_34_p140", _az_loc(140.0), full_target),
+            )
+        else:
+            views = (
+                (
+                    "front",
+                    Vector((0.0, -d_full, height_meters * 0.52)),
+                    full_target,
+                ),
+                (
+                    "three_quarter",
+                    Vector((-d_full * diag, -d_full * diag, height_meters * 0.52)),
+                    full_target,
+                ),
+                (
+                    "rear",
+                    Vector((0.0, d_full, height_meters * 0.52)),
+                    full_target,
+                ),
+                (
+                    "bust",
+                    Vector((d_bust * math.sin(math.radians(38.0)), -d_bust * math.cos(math.radians(38.0)), height_meters * 0.89)),
+                    bust_target,
+                ),
+            )
 
         with tempfile.TemporaryDirectory(dir=out_path.parent, prefix=f".{actor}_turn_") as tmp_dir:
             tmp_root = Path(tmp_dir)
@@ -4890,6 +5689,7 @@ def build_hero_blend(
     studio: Path | None = None,
     turnarounds: bool = False,
     base_turnarounds: bool = False,
+    turnaround_views: str = "default",
 ) -> dict[str, Any]:
     """Build one MPFB2 hero rig .blend file (and optional turnaround PNGs)."""
     import bpy
@@ -5031,7 +5831,7 @@ def build_hero_blend(
         return obj
 
     _attach_part("eyes", "Eyes", hero_spec["eyes"], suffix="eyes", target_col=base_col)
-    _attach_part("eyebrows", "Eyebrows", hero_spec["eyebrows"], suffix="eyebrows", target_col=base_col)
+    eyebrow_obj = _attach_part("eyebrows", "Eyebrows", hero_spec["eyebrows"], suffix="eyebrows", target_col=base_col)
     if hero_spec.get("eyelashes") is not None:
         _attach_part("eyelashes", "Eyelashes", hero_spec["eyelashes"], suffix="eyelashes", target_col=base_col)
     hair_objs: list[Any] = []
@@ -5041,10 +5841,13 @@ def build_hero_blend(
             _tuck_hair_behind_ears(hair_obj, rig)
         if hero_spec["hair"].get("sweep_back"):
             _sweep_hair_off_forehead(hair_obj, rig)
+        if hero_spec["hair"].get("tuck_under_hat"):
+            _tuck_hair_under_hat(hair_obj, rig)
         hair_objs.append(hair_obj)
 
+    round_beard_jobs: list[tuple[Any, Mapping[str, Any]]] = []
     for idx, c_spec in enumerate(hero_spec["clothes"]):
-        _attach_part(
+        c_obj = _attach_part(
             "clothes",
             "Clothes",
             c_spec,
@@ -5053,6 +5856,8 @@ def build_hero_blend(
             subdiv=c_spec["subdiv"],
             displace=c_spec["displace"],
         )
+        if c_spec.get("round_beard") is not None:
+            round_beard_jobs.append((c_obj, c_spec["round_beard"]))
 
     rig.scale = (scale_factor, scale_factor, scale_factor)
     bpy.context.view_layer.update()
@@ -5062,19 +5867,32 @@ def build_hero_blend(
     rig.location.z -= rig_min_z
     bpy.context.view_layer.update()
 
+    for beard_obj, rb_cfg in round_beard_jobs:
+        reshape_rounded_beard(
+            bpy,
+            beard_obj,
+            rig,
+            lower_width_scale=rb_cfg["lower_width_scale"],
+            chin_lift_m=rb_cfg["chin_lift_m"],
+            lower_fraction=rb_cfg["lower_fraction"],
+        )
+
+    cloak_objs: list[Any] = []
     for att in hero_spec["attachments"]:
         att_type = att["type"]
         att_name = f"{clean_actor}_{att['name']}"
         target_col = layer_cols[att["layer"]]
         if att_type == "cloak":
-            _build_cloak_mesh(
-                att_name,
-                rig,
-                att["bone"],
-                att,
-                target_col,
-                body=bm,
-                hair_objs=hair_objs,
+            cloak_objs.append(
+                _build_cloak_mesh(
+                    att_name,
+                    rig,
+                    att["bone"],
+                    att,
+                    target_col,
+                    body=bm,
+                    hair_objs=hair_objs,
+                )
             )
         elif att_type == "collar":
             _build_collar_mesh(att_name, rig, att["bone"], att, target_col)
@@ -5087,7 +5905,7 @@ def build_hero_blend(
         elif att_type == "coat_skirt":
             _build_coat_skirt_mesh(att_name, rig, att["bone"], att, target_col)
         elif att_type == "earrings":
-            _build_earrings_mesh(att_name, rig, att["bone"], att, target_col)
+            _build_earrings_mesh(att_name, rig, att["bone"], att, target_col, body_obj=bm)
         elif att_type == "cuffs":
             _build_cuffs_mesh(att_name, rig, att, target_col)
         elif att_type == "harness":
@@ -5095,7 +5913,61 @@ def build_hero_blend(
         elif att_type == "bodice_ornaments":
             _build_bodice_ornaments_mesh(att_name, rig, att["bone"], att, target_col)
         elif att_type == "archery_carry":
-            _build_archery_carry_mesh(att_name, rig, att["bone"], att, target_col)
+            _build_archery_carry_mesh(
+                att_name, rig, att["bone"], att, target_col, cloak_objs=cloak_objs
+            )
+        elif att_type == "billowy_sleeves":
+            _build_billowy_sleeves_mesh(att_name, rig, att, target_col)
+        elif att_type == "hand_and_eye_clasp":
+            import bmesh as _bmesh
+
+            bone_head = _bone_world_head(rig, _resolve_rig_bone(rig, att["bone"]))
+            ox, oy, oz = att["offset"]
+            clasp_obj = build_hand_and_eye_clasp(
+                bpy,
+                _bmesh,
+                name=att_name,
+                parent=rig,
+                parent_bone=_resolve_rig_bone(rig, att["bone"]),
+                location=(bone_head.x + ox, bone_head.y + oy, bone_head.z + oz),
+                scale=att["scale"],
+                collection=target_col,
+                mirror_thumb=att["mirror_thumb"],
+            )
+            rx, ry, rz = att["rotation_deg"]
+            if rx or ry or rz:
+                from mathutils import Euler, Matrix
+
+                rot_m = Euler(
+                    (math.radians(rx), math.radians(ry), math.radians(rz)), "XYZ"
+                ).to_matrix().to_4x4()
+                pos = clasp_obj.matrix_world.translation.copy()
+                clasp_obj.matrix_world = Matrix.Translation(pos) @ rot_m @ Matrix.Translation(-pos) @ clasp_obj.matrix_world
+                bpy.context.view_layer.update()
+            raw_bp = att.get("ink_backplate")
+            if raw_bp is not None:
+                for bp_cfg in raw_bp:
+                    build_ink_outline_backplate(
+                        bpy,
+                        _bmesh,
+                        clasp_obj,
+                        scale=bp_cfg.get("scale", 1.12),
+                        recess_m=bp_cfg.get("recess_m", 0.0012),
+                        lift_m=bp_cfg.get("lift_m", 0.0010),
+                        solid_disc_radius=bp_cfg.get("solid_disc_radius", 0.0),
+                        front_axis=bp_cfg.get("front_axis", (0.0, -1.0, 0.0)),
+                        name_suffix=bp_cfg.get("name_suffix", "_InkBackplate"),
+                    )
+        elif att_type == "brow_scar":
+            _build_brow_scar_mesh(
+                att_name,
+                rig,
+                att["bone"],
+                att,
+                target_col,
+                body_obj=bm,
+                eyebrow_obj=eyebrow_obj,
+            )
         elif att_type == "blend":
             _append_blend_attachment(att, rig, att["bone"], target_col, assets_root)
         else:
@@ -5134,7 +6006,7 @@ def build_hero_blend(
 
     if turnarounds:
         turnaround_path = out_dir / f"{clean_actor}_turnaround.png"
-        _render_turnaround(clean_actor, target_height, turnaround_path)
+        _render_turnaround(clean_actor, target_height, turnaround_path, view_preset=turnaround_views)
         entry["turnaround"] = str(turnaround_path)
         entry["turnaround_sha256"] = sha256_file(turnaround_path)
 
@@ -5157,7 +6029,7 @@ def build_hero_blend(
                 mod.show_render = False
                 mod.show_viewport = False
             bpy.context.view_layer.update()
-            _render_turnaround(clean_actor, target_height, base_turnaround_path)
+            _render_turnaround(clean_actor, target_height, base_turnaround_path, view_preset=turnaround_views)
         finally:
             for col, prev_hide in col_snapshots:
                 col.hide_render = prev_hide
@@ -5181,6 +6053,7 @@ def build_heroes(
     studio: Path | None = None,
     turnarounds: bool = False,
     base_turnarounds: bool = False,
+    turnaround_views: str = "default",
 ) -> dict[str, Any]:
     """Validate spec, build requested hero rig .blend files, and write heroes_receipt.json."""
     spec = validate_hero_spec(raw_spec)
@@ -5207,6 +6080,7 @@ def build_heroes(
             studio=studio,
             turnarounds=turnarounds,
             base_turnarounds=base_turnarounds,
+            turnaround_views=turnaround_views,
         )
 
     receipt = {
@@ -5244,6 +6118,11 @@ def cli(argv: list[str] | None = None) -> int:
     build_p.add_argument("--mpfb-data", type=Path, default=None)
     build_p.add_argument("--turnarounds", action="store_true")
     build_p.add_argument("--base-turnarounds", action="store_true")
+    build_p.add_argument(
+        "--turnaround-views",
+        choices=("default", "4angle"),
+        default="default",
+    )
 
     args = parser.parse_args(argv)
     if args.command == "validate":
@@ -5260,6 +6139,7 @@ def cli(argv: list[str] | None = None) -> int:
             mpfb_data=args.mpfb_data,
             turnarounds=args.turnarounds,
             base_turnarounds=args.base_turnarounds,
+            turnaround_views=args.turnaround_views,
         )
         print(json.dumps(receipt, indent=2))
         return 0
