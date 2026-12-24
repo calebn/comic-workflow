@@ -372,8 +372,14 @@ def evaluate_contacts(
 def evaluate_surface_contacts(
     measured: Mapping[str, float | None],
     rules: Sequence[SurfaceContactRule],
+    max_penetrations: Mapping[str, float | None] | None = None,
 ) -> list[PreflightFinding]:
-    """Evaluate signed hand-to-surface clearance distances (positive = above/clear, negative = sunk)."""
+    """Evaluate signed hand-to-surface clearance distances (positive = above/clear, negative = sunk).
+
+    When ``max_penetrations`` is supplied (positive penetration depths per key), penetration is
+    evaluated independently from nearest contact gap so one endpoint resting near the surface can
+    never mask another endpoint penetrating deep inside it.
+    """
     findings: list[PreflightFinding] = []
     for rule in rules:
         key = surface_contact_key(rule)
@@ -391,6 +397,25 @@ def evaluate_surface_contacts(
             )
             continue
         dist = float(val)
+        if max_penetrations is not None:
+            pen_depth = max_penetrations.get(key)
+            worst_signed = -float(pen_depth) if pen_depth is not None else dist
+        else:
+            worst_signed = dist
+        if worst_signed < rule.min_clearance_m:
+            findings.append(
+                PreflightFinding(
+                    code="surface_contact_penetration",
+                    severity="error",
+                    subject=key,
+                    detail=(
+                        f"{rule.actor}:{rule.bone} penetrates {abs(worst_signed):.4f}m into {rule.surface} "
+                        f"(min clearance {rule.min_clearance_m:.4f}m)"
+                    ),
+                    measured=round(worst_signed, 6),
+                    limit=rule.min_clearance_m,
+                )
+            )
         if dist > rule.max_distance_m:
             findings.append(
                 PreflightFinding(
@@ -403,20 +428,6 @@ def evaluate_surface_contacts(
                     ),
                     measured=round(dist, 6),
                     limit=rule.max_distance_m,
-                )
-            )
-        elif dist < rule.min_clearance_m:
-            findings.append(
-                PreflightFinding(
-                    code="surface_contact_penetration",
-                    severity="error",
-                    subject=key,
-                    detail=(
-                        f"{rule.actor}:{rule.bone} penetrates {abs(dist):.4f}m into {rule.surface} "
-                        f"(min clearance {rule.min_clearance_m:.4f}m)"
-                    ),
-                    measured=round(dist, 6),
-                    limit=rule.min_clearance_m,
                 )
             )
     return findings
@@ -943,6 +954,7 @@ def run_blender_preflight(
 
     # 1b. Hand-to-surface signed clearance checks (e.g. table surface under actor hands)
     measured_surf: dict[str, float | None] = {}
+    measured_pen: dict[str, float | None] = {}
     surface_checks: dict[str, Any] = {}
     for rule in spec.surface_contacts:
         key = surface_contact_key(rule)
@@ -951,18 +963,23 @@ def run_blender_preflight(
         surf_objs = matching_meshes(rule.surface)
         if armature is None or pb is None or not surf_objs:
             measured_surf[key] = None
+            measured_pen[key] = None
             surface_checks[key] = {
                 "clearance_m": None,
+                "max_penetration_m": None,
                 "max_distance_m": rule.max_distance_m,
                 "min_clearance_m": rule.min_clearance_m,
                 "status": "missing_geometry",
             }
             continue
         pts_w = (armature.matrix_world @ pb.head, armature.matrix_world @ pb.tail)
-        best_signed: float | None = None
-        for obj in surf_objs:
-            tree = world_bvh_for(obj)
-            for pt in pts_w:
+        # Track nearest contact gap (per point, closest surface) AND deepest penetration separately
+        # so an endpoint sitting 1mm above a surface never masks another endpoint sunk inside it.
+        per_pt_signed: list[float] = []
+        for pt in pts_w:
+            pt_best_abs: float | None = None
+            for obj in surf_objs:
+                tree = world_bvh_for(obj)
                 loc, norm, _, dist = tree.find_nearest(pt)
                 if loc is None:
                     continue
@@ -970,22 +987,36 @@ def run_blender_preflight(
                 signed = float(dist)
                 if norm is not None and float(delta.dot(norm)) < 0.0:
                     signed = -signed
-                if best_signed is None or abs(signed) < abs(best_signed):
-                    best_signed = signed
-        measured_surf[key] = best_signed
+                if pt_best_abs is None or abs(signed) < abs(pt_best_abs):
+                    pt_best_abs = signed
+            if pt_best_abs is not None:
+                per_pt_signed.append(pt_best_abs)
+        if per_pt_signed:
+            closest_signed = min(per_pt_signed, key=abs)
+            min_signed = min(per_pt_signed)
+            max_penetration_m = max(0.0, -min_signed)
+        else:
+            closest_signed = None
+            min_signed = None
+            max_penetration_m = None
+        measured_surf[key] = closest_signed
+        measured_pen[key] = max_penetration_m
         surface_checks[key] = {
-            "clearance_m": round(best_signed, 6) if best_signed is not None else None,
+            "clearance_m": round(closest_signed, 6) if closest_signed is not None else None,
+            "min_clearance_m_measured": round(min_signed, 6) if min_signed is not None else None,
+            "max_penetration_m": round(max_penetration_m, 6) if max_penetration_m is not None else None,
             "max_distance_m": rule.max_distance_m,
             "min_clearance_m": rule.min_clearance_m,
             "meshes": [obj.name for obj in surf_objs],
         }
-    findings.extend(evaluate_surface_contacts(measured_surf, spec.surface_contacts))
+    findings.extend(evaluate_surface_contacts(measured_surf, spec.surface_contacts, max_penetrations=measured_pen))
     findings.extend(evaluate_collisions(overlap_counts, spec.collisions))
 
     # 3b. Required scene elements check (framing, raycast visibility / mask pixels, cel_guide darkness)
     scene_element_stats: dict[str, dict[str, Any]] = {}
     if spec.required_scene_elements:
         from bpy_extras.object_utils import world_to_camera_view
+        from mathutils import Vector
 
         cel_rgb_arr = None
         cel_w = scene.render.resolution_x
@@ -1052,11 +1083,18 @@ def run_blender_preflight(
             step_y = max(1, bbox_h // 28)
             frame_corners = cam_obj.data.view_frame(scene=scene)
             cam_mw = cam_obj.matrix_world
-            top_left = cam_mw @ frame_corners[3]
-            top_right = cam_mw @ frame_corners[2]
-            bot_left = cam_mw @ frame_corners[0]
+            # Blender Camera.view_frame(scene=scene) returns corners in order [TR, BR, BL, TL].
+            top_right = cam_mw @ frame_corners[0]
             bot_right = cam_mw @ frame_corners[1]
+            bot_left = cam_mw @ frame_corners[2]
+            top_left = cam_mw @ frame_corners[3]
+            is_ortho = cam_obj.data.type == "ORTHO"
             origin = cam_mw.translation
+            ortho_dir = (
+                (cam_mw.to_quaternion() @ Vector((0.0, 0.0, -1.0))).normalized()
+                if is_ortho
+                else None
+            )
             total_samples = 0
             hit_samples = 0
             dark_samples = 0
@@ -1068,9 +1106,15 @@ def run_blender_preflight(
                 for px in range(x0, x1 + 1, step_x):
                     u = (px + 0.5) / float(cel_w)
                     pt_plane = row_l.lerp(row_r, u)
-                    ray_dir = (pt_plane - origin).normalized()
+                    if is_ortho:
+                        assert ortho_dir is not None
+                        ray_dir = ortho_dir
+                        ray_origin = pt_plane - ortho_dir * float((pt_plane - origin).dot(ortho_dir))
+                    else:
+                        ray_origin = origin
+                        ray_dir = (pt_plane - origin).normalized()
                     total_samples += 1
-                    hit, _, _, _, hit_obj, _ = scene.ray_cast(depsgraph, origin, ray_dir)
+                    hit, _, _, _, hit_obj, _ = scene.ray_cast(depsgraph, ray_origin, ray_dir)
                     if hit and hit_obj in matched_set:
                         hit_samples += 1
                         if cel_rgb_arr is not None:

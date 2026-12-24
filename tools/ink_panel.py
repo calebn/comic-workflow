@@ -983,7 +983,13 @@ def _parse_props(
                     f"{label}.name {name!r} uses mode='deterministic_overlay' but is missing from prop_overlays ({sorted(overlay_map.keys())})"
                 )
             raw_prompt = item.get("prompt", "")
-            prompt_text = "" if raw_prompt is None else str(raw_prompt).strip()
+            if raw_prompt is None:
+                prompt_text = ""
+            elif isinstance(raw_prompt, str):
+                prompt_text = raw_prompt.strip()
+            else:
+                raise ValueError(f"{label}.prompt must be a string")
+            seed = _require_non_bool_int(item.get("seed", 42), f"{label}.seed", minimum=0)
             tint_strength = _require_finite_float(
                 item.get("tint_strength", 0.45), f"{label}.tint_strength", minimum=0.0, maximum=1.0
             )
@@ -996,6 +1002,7 @@ def _parse_props(
                     name=name,
                     prompt=prompt_text,
                     mode=mode,
+                    seed=seed,
                     pad_px=pad_px,
                     tint_strength=tint_strength,
                     edge_blend_px=edge_blend_px,
@@ -1481,6 +1488,8 @@ def composite_deterministic_overlay(
         ring = ~opaque
 
     ctx_px = base_arr[ring]
+    if ctx_px.shape[0] == 0:
+        ctx_px = base_arr.reshape(-1, 3)
     ctx_luma = 0.2126 * ctx_px[:, 0] + 0.7152 * ctx_px[:, 1] + 0.0722 * ctx_px[:, 2]
 
     # Sample local dark-ink floor (5th percentile dark ink RGB so pure black lifts to match the panel).
@@ -2344,7 +2353,15 @@ def run_panel_pipeline(
                 ref_p = _require_output_within(
                     entry.get("refined"), resolved_out, f"props[{prop.name!r}].refined"
                 )
-                ov_p = Path(str(entry.get("overlay") or spec.prop_overlays[prop.name])).resolve()
+                expected_ov = spec.prop_overlays[prop.name].resolve()
+                raw_worker_ov = entry.get("overlay")
+                if raw_worker_ov is not None:
+                    worker_ov = Path(str(raw_worker_ov)).resolve()
+                    if worker_ov != expected_ov:
+                        raise ValueError(
+                            f"Worker returned unexpected overlay path for {prop.name!r}: {worker_ov} != {expected_ov}"
+                        )
+                ov_p = expected_ov
                 prop_outputs[prop.name] = {
                     "mode": "deterministic_overlay",
                     "overlay": {"path": str(ov_p), "sha256": sha256_file(ov_p)},

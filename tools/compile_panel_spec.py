@@ -1261,6 +1261,8 @@ def _build_invariants(
         )
 
     for ctx in actor_contexts:
+        if ctx.skip_pass2:
+            continue
         expr = ctx.spec.expression.strip()
         if expr:
             checks.append(

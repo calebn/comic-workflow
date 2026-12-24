@@ -1257,6 +1257,67 @@ class RenderPassesTests(unittest.TestCase):
             finally:
                 bpy.data.images.remove(img)
 
+    def test_overlay_props_preserves_dark_world_instead_of_white_ambient_leak(self):
+        if not _HAS_BPY:
+            self.skipTest("Blender bpy unavailable")
+        bpy = _REAL_BPY
+        import numpy as np
+        from mathutils import Vector
+
+        with TemporaryDirectory() as tmp:
+            root = Path(tmp)
+            blend_path = root / "dark_world.blend"
+            bpy.ops.wm.read_factory_settings(use_empty=True)
+            scene = bpy.context.scene
+            # Pure-black world and zero scene lights: if RenderPassesWhite leaks, white diffuse sphere glows bright.
+            world = bpy.data.worlds.new("PitchBlackWorld")
+            world.use_nodes = True
+            bg = world.node_tree.nodes.get("Background")
+            bg.inputs["Color"].default_value = (0.0, 0.0, 0.0, 1.0)
+            bg.inputs["Strength"].default_value = 0.0
+            scene.world = world
+
+            bpy.ops.mesh.primitive_uv_sphere_add(radius=0.4, location=(0.0, 0.0, 1.0))
+            prop = bpy.context.active_object
+            prop.name = "TargetBall"
+            mat_p = bpy.data.materials.new("MatteWhite")
+            mat_p.use_nodes = True
+            bsdf = next(n for n in mat_p.node_tree.nodes if n.type == "BSDF_PRINCIPLED")
+            bsdf.inputs["Base Color"].default_value = (0.95, 0.95, 0.95, 1.0)
+            bsdf.inputs["Roughness"].default_value = 1.0
+            prop.data.materials.append(mat_p)
+
+            arm_data = bpy.data.armatures.new("HeroA")
+            rig = bpy.data.objects.new("HeroA", arm_data)
+            scene.collection.objects.link(rig)
+
+            cd = bpy.data.cameras.new("Cam")
+            co = bpy.data.objects.new("Cam", cd)
+            scene.collection.objects.link(co)
+            scene.camera = co
+            co.location = Vector((0.0, -2.5, 1.0))
+            co.rotation_euler = (Vector((0.0, 0.0, 1.0)) - co.location).normalized().to_track_quat("-Z", "Y").to_euler()
+            bpy.ops.wm.save_as_mainfile(filepath=str(blend_path))
+
+            receipt = render_passes.export_passes(
+                blend_path=blend_path,
+                out_dir=root / "out_dark",
+                actors=["HeroA"],
+                width=64,
+                height=64,
+                overlay_props="Ball=TargetBall",
+                overlay_supersample=2,
+            )
+            ov_path = Path(receipt["prop_overlays"]["Ball"]["path"])
+            img = bpy.data.images.load(str(ov_path), check_existing=False)
+            try:
+                arr = np.flipud(np.asarray(img.pixels[:], dtype=np.float32).reshape((64, 64, 4)))
+                vis = arr[:, :, 3] > 0.8
+                self.assertGreater(int(vis.sum()), 50)
+                self.assertLess(float(arr[vis, :3].mean()), 0.15)
+            finally:
+                bpy.data.images.remove(img)
+
 
 if __name__ == "__main__":
     unittest.main()

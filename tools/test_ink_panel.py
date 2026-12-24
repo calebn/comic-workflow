@@ -2352,6 +2352,56 @@ class InkPanelTests(unittest.TestCase):
         # Pure black contour lifts gently toward local ink floor
         self.assertGreater(float(out_arr[48, 35, 0]), 5.0)
 
+        # Fully opaque overlay does not crash when computing background ring percentile
+        full_ov = Image.new("RGBA", (32, 32), (120, 120, 120, 255))
+        full_base = Image.new("RGB", (32, 32), (80, 60, 40))
+        _, full_meta = ink_panel.composite_deterministic_overlay(full_base, full_ov)
+        self.assertTrue(full_meta["applied"])
+
+    def test_deterministic_overlay_preserves_seed_and_validates_prompt(self):
+        with TemporaryDirectory() as tmp:
+            root = Path(tmp)
+            passes_dir = root / "passes"
+            passes_dir.mkdir()
+            png = _make_png(256, 192)
+            for fname in ("lit.png", "lineart.png", "mask_Hero.png", "overlay_Charm.png"):
+                (passes_dir / fname).write_bytes(png)
+            (passes_dir / "passes.json").write_text(
+                json.dumps(
+                    {
+                        "width": 256,
+                        "height": 192,
+                        "lit": "lit.png",
+                        "lineart": "lineart.png",
+                        "masks": {"Hero": "mask_Hero.png"},
+                        "prop_overlays": {"Charm": {"path": "overlay_Charm.png", "bbox": [10, 10, 30, 30]}},
+                    }
+                ),
+                encoding="utf-8",
+            )
+            spec = ink_panel.validate_panel_spec(
+                {
+                    "schema_version": 1,
+                    "passes_manifest": "passes/passes.json",
+                    "pass1": {"prompt": "gothic ink panel"},
+                    "actors": [{"name": "Hero", "prompt": "courier"}],
+                    "props": [{"name": "Charm", "mode": "deterministic_overlay", "seed": 17}],
+                },
+                base_dir=root,
+            )
+            self.assertEqual(spec.props[0].seed, 17)
+            with self.assertRaisesRegex(ValueError, "prompt must be a string"):
+                ink_panel.validate_panel_spec(
+                    {
+                        "schema_version": 1,
+                        "passes_manifest": "passes/passes.json",
+                        "pass1": {"prompt": "gothic ink panel"},
+                        "actors": [{"name": "Hero", "prompt": "courier"}],
+                        "props": [{"name": "Charm", "mode": "deterministic_overlay", "prompt": 123}],
+                    },
+                    base_dir=root,
+                )
+
 
 if __name__ == "__main__":
     unittest.main()

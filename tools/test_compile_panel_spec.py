@@ -1571,6 +1571,52 @@ class CompilePanelSpecTests(unittest.TestCase):
                     passes_path,
                 )
 
+    def test_actor_expression_check_omitted_for_rear_head_and_preserved_for_profile(self):
+        with TemporaryDirectory() as tmp:
+            root = Path(tmp)
+            profiles = {"HeroA": {"appearance": "scout", "hair": "dark", "wardrobe": "cloak"}}
+            base_shot = {
+                "panel_id": "P_EXPR",
+                "scene_setting": "stone courtyard",
+                "actors": [{"name": "HeroA", "expression": "tense watchful glare"}],
+            }
+
+            # 150-degree rear-facing head skips Pass 2 -> omit actor_expression check
+            passes_rear = _write_passes_fixture(
+                root / "passes_rear",
+                actors={
+                    "HeroA": {
+                        "camera_azimuth_deg": 150.0,
+                        "head_azimuth_deg": 150.0,
+                        "head_view": "away from camera",
+                        "head_bbox": [80, 20, 140, 80],
+                    }
+                },
+            )
+            _, inv_rear = compile_panel_spec.compile_panel(base_shot, profiles, passes_rear)
+            rear_ids = {c["id"] for c in inv_rear["checks"]}
+            self.assertTrue(inv_rear["rig_states"]["HeroA"].get("pass2_skipped_rear_head"))
+            self.assertNotIn("actor_expression:HeroA", rear_ids)
+
+            # Glancing-back profile (body away 165 deg, head profile 75 deg) runs Pass 2 -> keep critical expression check
+            passes_profile = _write_passes_fixture(
+                root / "passes_profile",
+                actors={
+                    "HeroA": {
+                        "camera_azimuth_deg": 165.0,
+                        "head_azimuth_deg": 75.0,
+                        "head_view": "profile",
+                        "head_bbox": [80, 20, 140, 80],
+                    }
+                },
+            )
+            _, inv_prof = compile_panel_spec.compile_panel(base_shot, profiles, passes_profile)
+            prof_checks = {c["id"]: c for c in inv_prof["checks"]}
+            self.assertFalse(inv_prof["rig_states"]["HeroA"].get("pass2_skipped_rear_head", False))
+            self.assertIn("actor_expression:HeroA", prof_checks)
+            self.assertTrue(prof_checks["actor_expression:HeroA"]["critical"])
+            self.assertEqual(prof_checks["actor_expression:HeroA"]["expected"], "tense watchful glare")
+
 
 if __name__ == "__main__":
     unittest.main()

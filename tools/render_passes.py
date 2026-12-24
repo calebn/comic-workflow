@@ -998,7 +998,14 @@ def export_passes(
         else compute_actor_depth_span(scene, actor_set)
     )
 
-    # 1. Lit pass (preserving scene lights, materials, and color management)
+    # 1. Lit pass (preserving scene lights, materials, world, and color management)
+    orig_world = scene.world
+    orig_vt = scene.view_settings.view_transform
+    orig_look = scene.view_settings.look
+    orig_exp = scene.view_settings.exposure
+    orig_gamma = scene.view_settings.gamma
+    orig_curve = scene.view_settings.use_curve_mapping
+
     scene.render.engine = "CYCLES"
     scene.cycles.device = "CPU"
     scene.cycles.samples = 16
@@ -1086,6 +1093,7 @@ def export_passes(
         import numpy as np
 
         prop_overlay_entries = {}
+        saved_world = scene.world
         saved_vt = scene.view_settings.view_transform
         saved_look = scene.view_settings.look
         saved_exp = scene.view_settings.exposure
@@ -1108,14 +1116,13 @@ def export_passes(
             for obj in scene.objects
             if obj.type == "MESH"
         }
-        # Restore lit pass view settings so overlay colors match scene lighting cleanly.
-        scene.view_settings.view_transform = "AgX" if "AgX" in [
-            item.identifier for item in scene.view_settings.bl_rna.properties["view_transform"].enum_items
-        ] else "Standard"
-        scene.view_settings.look = "None"
-        scene.view_settings.exposure = 0.0
-        scene.view_settings.gamma = 1.0
-        scene.view_settings.use_curve_mapping = False
+        # Restore original scene world and color management from Pass 1 so overlays match lit.png.
+        scene.world = orig_world
+        scene.view_settings.view_transform = orig_vt
+        scene.view_settings.look = orig_look
+        scene.view_settings.exposure = orig_exp
+        scene.view_settings.gamma = orig_gamma
+        scene.view_settings.use_curve_mapping = orig_curve
 
         # Re-open clean material state by saving overlay pass before pass 4 material wipes:
         # Note: at this point we are right AFTER pass 3 (Freestyle) so obj.data.materials are untouched!
@@ -1180,8 +1187,13 @@ def export_passes(
                 raw_id_tmp = out_dir / f".{ov_name}_ov_id.tmp.png"
                 created_id_mats: list[Any] = []
                 try:
-                    # Pass A: real scene lighting with Holdout occluders.
-                    scene.view_settings.view_transform = "Standard"
+                    # Pass A: real scene lighting, world, and color management with Holdout occluders.
+                    scene.world = orig_world
+                    scene.view_settings.view_transform = orig_vt
+                    scene.view_settings.look = orig_look
+                    scene.view_settings.exposure = orig_exp
+                    scene.view_settings.gamma = orig_gamma
+                    scene.view_settings.use_curve_mapping = orig_curve
                     scene.cycles.samples = 16
                     scene.cycles.use_denoising = True
                     scene.cycles.max_bounces = 4
@@ -1241,16 +1253,24 @@ def export_passes(
                     for obj in ov_targets:
                         orig_list = saved_mats.get(obj, [])
                         orig_links = saved_slot_links.get(obj, [])
-                        obj.data.materials.clear()
-                        for m_i, orig_m in enumerate(orig_list):
-                            obj.data.materials.append(orig_m)
-                            if m_i < len(orig_links):
-                                obj.material_slots[m_i].link = orig_links[m_i]
+                        if len(obj.material_slots) == len(orig_list):
+                            for m_i, orig_m in enumerate(orig_list):
+                                if m_i < len(orig_links):
+                                    obj.material_slots[m_i].link = orig_links[m_i]
+                                obj.material_slots[m_i].material = orig_m
+                        else:
+                            obj.data.materials.clear()
+                            for m_i, orig_m in enumerate(orig_list):
+                                obj.data.materials.append(orig_m)
+                                if m_i < len(orig_links):
+                                    obj.material_slots[m_i].link = orig_links[m_i]
+                                    obj.material_slots[m_i].material = orig_m
                     for id_mat in created_id_mats:
                         bpy.data.materials.remove(id_mat)
         finally:
             for obj, prev_h in saved_holdouts.items():
                 obj.is_holdout = prev_h
+            scene.world = saved_world
             scene.view_settings.view_transform = saved_vt
             scene.view_settings.look = saved_look
             scene.view_settings.exposure = saved_exp
