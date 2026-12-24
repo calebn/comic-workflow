@@ -918,6 +918,73 @@ class PreflightSceneTests(unittest.TestCase):
                 0.19,
             )
 
+    def test_blender_surface_contact_multimesh_penetration_and_valid_contact(self):
+        if not _HAS_BPY:
+            self.skipTest("Blender bpy unavailable")
+        bpy = _REAL_BPY
+
+        def _build_scene(blend_path: Path, *, head_z: float, tail_z: float, inset_z: float) -> None:
+            bpy.ops.wm.read_factory_settings(use_empty=True)
+            scene = bpy.context.scene
+            # Primary Table: z in [0.25, 0.75] (top at z=0.75).
+            bpy.ops.mesh.primitive_cube_add(size=1.0, location=(0.0, 0.0, 0.5))
+            table = bpy.context.active_object
+            table.name = "Table"
+            table.scale = (1.4, 0.8, 0.5)
+
+            # Secondary matching TableInset: thin 2cm slab centered at inset_z (top at inset_z + 0.01).
+            bpy.ops.mesh.primitive_cube_add(size=1.0, location=(0.0, 0.0, inset_z))
+            inset = bpy.context.active_object
+            inset.name = "TableInset"
+            inset.scale = (0.4, 0.4, 0.02)
+
+            arm_data = bpy.data.armatures.new("ActorA")
+            rig = bpy.data.objects.new("ActorA", arm_data)
+            scene.collection.objects.link(rig)
+            bpy.context.view_layer.objects.active = rig
+            bpy.ops.object.mode_set(mode="EDIT")
+            hb = arm_data.edit_bones.new("hand.L")
+            hb.head = (0.0, 0.0, head_z)
+            hb.tail = (0.0, 0.0, tail_z)
+            bpy.ops.object.mode_set(mode="OBJECT")
+            bpy.ops.wm.save_as_mainfile(filepath=str(blend_path))
+
+        spec = preflight_scene.validate_preflight_spec(
+            {
+                "surface_contacts": [
+                    {
+                        "actor": "ActorA",
+                        "bone": "hand.L",
+                        "surface": "Table",
+                        "max_distance_m": 0.04,
+                        "min_clearance_m": -0.02,
+                    }
+                ]
+            }
+        )
+
+        with TemporaryDirectory() as tmp:
+            # Case 1: tail embedded 20cm inside Table (z=0.55) while TableInset top sits 1mm below it
+            # (z=0.549). Nearby TableInset must NOT mask the 20cm penetration into Table.
+            pen_blend = Path(tmp) / "multimesh_pen.blend"
+            _build_scene(pen_blend, head_z=0.751, tail_z=0.55, inset_z=0.539)
+            pen_report = preflight_scene.run_blender_preflight(pen_blend, spec)
+            self.assertFalse(pen_report.passed, pen_report.to_dict())
+            self.assertIn("surface_contact_penetration", [f.code for f in pen_report.findings])
+            pen_check = pen_report.checks["surface_contacts"]["ActorA:hand.L~>Table"]
+            self.assertEqual(sorted(pen_check["meshes"]), ["Table", "TableInset"])
+            self.assertGreaterEqual(pen_check["max_penetration_m"], 0.19)
+
+            # Case 2: valid contact resting cleanly 5mm above TableInset (top at z=0.77) and above Table.
+            ok_blend = Path(tmp) / "multimesh_ok.blend"
+            _build_scene(ok_blend, head_z=0.775, tail_z=0.785, inset_z=0.76)
+            ok_report = preflight_scene.run_blender_preflight(ok_blend, spec)
+            self.assertTrue(ok_report.passed, ok_report.to_dict())
+            ok_check = ok_report.checks["surface_contacts"]["ActorA:hand.L~>Table"]
+            self.assertEqual(sorted(ok_check["meshes"]), ["Table", "TableInset"])
+            self.assertEqual(ok_check["max_penetration_m"], 0.0)
+            self.assertAlmostEqual(ok_check["clearance_m"], 0.005, places=3)
+
 
 if __name__ == "__main__":
     unittest.main()

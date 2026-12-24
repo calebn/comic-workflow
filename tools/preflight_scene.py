@@ -973,11 +973,11 @@ def run_blender_preflight(
             }
             continue
         pts_w = (armature.matrix_world @ pb.head, armature.matrix_world @ pb.tail)
-        # Track nearest contact gap (per point, closest surface) AND deepest penetration separately
-        # so an endpoint sitting 1mm above a surface never masks another endpoint sunk inside it.
-        per_pt_signed: list[float] = []
+        # Track nearest contact gap AND deepest penetration across all (endpoint, mesh) pairs
+        # independently so a nearby secondary mesh (e.g. TableInset 1mm away) cannot mask deep
+        # penetration into another matching mesh (e.g. Table 20cm deep).
+        all_signed: list[float] = []
         for pt in pts_w:
-            pt_best_abs: float | None = None
             for obj in surf_objs:
                 tree = world_bvh_for(obj)
                 loc, norm, _, dist = tree.find_nearest(pt)
@@ -987,13 +987,10 @@ def run_blender_preflight(
                 signed = float(dist)
                 if norm is not None and float(delta.dot(norm)) < 0.0:
                     signed = -signed
-                if pt_best_abs is None or abs(signed) < abs(pt_best_abs):
-                    pt_best_abs = signed
-            if pt_best_abs is not None:
-                per_pt_signed.append(pt_best_abs)
-        if per_pt_signed:
-            closest_signed = min(per_pt_signed, key=abs)
-            min_signed = min(per_pt_signed)
+                all_signed.append(signed)
+        if all_signed:
+            closest_signed = min(all_signed, key=abs)
+            min_signed = min(all_signed)
             max_penetration_m = max(0.0, -min_signed)
         else:
             closest_signed = None
