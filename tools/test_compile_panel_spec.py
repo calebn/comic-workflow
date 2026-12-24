@@ -1,6 +1,7 @@
 from __future__ import annotations
 
 from contextlib import redirect_stdout
+import hashlib
 import importlib.util
 import io
 import json
@@ -71,6 +72,80 @@ def _write_passes_fixture(
 
 
 class CompilePanelSpecTests(unittest.TestCase):
+    def test_pass2_profile_style_and_guide_are_local_to_actor(self):
+        with TemporaryDirectory() as tmp:
+            root = Path(tmp)
+            passes = _write_passes_fixture(
+                root / "passes",
+                actors={name: {"camera_azimuth_deg": 15} for name in ("A", "B", "C")},
+                prop_masks={"Pin": "pin.png"},
+                prop_bboxes={"Pin": [30, 32, 38, 50]},
+            )
+            catalog = root / "catalog"
+            catalog.mkdir()
+            portrait = catalog / "portrait.safetensors"
+            portrait.write_bytes(b"portrait")
+            panel = root / "panel.safetensors"
+            panel.write_bytes(b"panel")
+            profile = {
+                "appearance": "traveler",
+                "style_lora_path": portrait.name,
+                "style_scale": 0.82,
+                "pass2_guide_blend": 0.28,
+            }
+            profiles = catalog / "profiles.json"
+            profiles.write_text(json.dumps({"profiles": {
+                "A": profile, "B": {"appearance": "merchant"}, "C": profile,
+            }}))
+            shot = root / "shot.json"
+            shot.write_text(json.dumps({
+                "panel_id": "Demo",
+                "scene_setting": "market",
+                "style_lora": {"path": panel.name, "scale": 0.9},
+                "actors": [
+                    {"name": "A"}, {"name": "B"},
+                    {"name": "C", "style_scale": 0.0, "guide_blend": 0.0},
+                ],
+                "props": [{"name": "Pin", "prompt": "gold pin"}],
+            }))
+            spec = root / "out" / "ink.json"
+            args = [
+                "--shot", str(shot), "--profiles", str(profiles),
+                "--passes-manifest", str(passes), "--out-spec", str(spec),
+                "--out-invariants", str(root / "invariants.json"),
+            ]
+            with redirect_stdout(io.StringIO()):
+                self.assertEqual(compile_panel_spec.cli(args), 0)
+            ink = json.loads(spec.read_text())
+            a, b, c = ink["actors"]
+            self.assertEqual(a["style_lora_path"], str(portrait.resolve()))
+            self.assertEqual((a["style_scale"], a["guide_blend"]), (0.82, 0.28))
+            self.assertEqual((b["style_scale"], b["guide_blend"]), (0.50, 0.18))
+            self.assertNotIn("style_lora_path", b)
+            self.assertEqual((c["style_scale"], c["guide_blend"]), (0.0, 0.0))
+            self.assertEqual(ink["style_lora"], {"path": str(panel.resolve()), "scale": 0.9})
+            result = ink_panel.run_panel_pipeline(spec_path=spec, out_dir=None, dry_run=True)
+            self.assertEqual(result["loras"]["actor_style_loras"], {
+                "A": {"path": str(portrait.resolve()), "scale": 0.82,
+                      "sha256": hashlib.sha256(b"portrait").hexdigest()},
+            })
+            portrait.rename(passes.parent / portrait.name)
+            with self.assertRaises(ValueError):
+                compile_panel_spec.cli(args)
+
+    def test_invalid_profile_style_values(self):
+        with TemporaryDirectory() as tmp:
+            passes = _write_passes_fixture(
+                Path(tmp), actors={"A": {"camera_azimuth_deg": 0}}
+            )
+            shot = {"panel_id": "Demo", "scene_setting": "market", "actors": [{"name": "A"}]}
+            for key, value in (("style_scale", -1), ("pass2_guide_blend", 1.01),
+                               ("style_lora_path", "mask_A.png")):
+                with self.subTest(key=key), self.assertRaises(ValueError):
+                    compile_panel_spec.compile_panel(
+                        shot, {"A": {"appearance": "traveler", key: value}}, passes
+                    )
+
     def test_importable_without_bpy_mflux_pil_or_numpy(self):
         spec = importlib.util.spec_from_file_location(
             "_compile_panel_spec_isolated", compile_panel_spec.__file__
