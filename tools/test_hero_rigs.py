@@ -1270,6 +1270,49 @@ class HeroRigsLookupAndHelperTests(unittest.TestCase):
         self.assertIs(scene.camera, prev_cam)
         self.assertEqual(len(removed_worlds), 1)
 
+    @unittest.skipUnless(
+        _HAS_BPY and (hero_rigs.DEFAULT_MPFB_ASSETS_ROOT / "data").is_dir(),
+        "requires Blender bpy and local MPFB2 assets",
+    )
+    def test_hero_texture_survives_relocation_without_source(self):
+        bpy = _REAL_BPY
+        self.addCleanup(bpy.ops.wm.read_factory_settings, use_empty=True)
+        with TemporaryDirectory() as tmp:
+            root = Path(tmp)
+            source = root / "fabric.png"
+            spec = hero_rigs.validate_hero_spec(_minimal_spec(Scout=_minimal_hero()))
+            matte = hero_rigs._set_matte_material
+
+            def textured_skin(obj, name, rgba, roughness):
+                mat = matte(obj, name, rgba, roughness)
+                if name != "MPFB_Scout_skin":
+                    return mat
+                swatch = bpy.data.images.new("swatch", width=2, height=2)
+                swatch.generated_color = (0.1, 0.75, 0.2, 1.0)
+                swatch.save(filepath=str(source))
+                tree = mat.node_tree
+                color = tree.nodes["Principled BSDF"].inputs["Base Color"]
+                texture = tree.nodes.new("ShaderNodeTexImage")
+                texture.image = bpy.data.images.load(str(source))
+                tree.links.new(texture.outputs["Color"], color)
+                unused = tree.nodes.new("ShaderNodeTexImage")
+                unused.image = bpy.data.images.load(str(source), check_existing=False)
+                unused.image.filepath = str(root / "unconnected.png")
+                return mat
+
+            with patch.object(hero_rigs, "_set_matte_material", textured_skin):
+                entry = hero_rigs.build_hero_blend("Scout", spec["heroes"]["Scout"], root / "build")
+            expected = source.read_bytes()
+            source.unlink()
+            moved = Path(entry["blend"]).rename(root / "relocated.blend")
+            bpy.ops.wm.read_factory_settings(use_empty=True)
+            bpy.ops.wm.open_mainfile(filepath=str(moved), use_scripts=False)
+            tree = bpy.data.objects["MPFB_Scout_body"].active_material.node_tree
+            image = tree.nodes["Principled BSDF"].inputs["Base Color"].links[0].from_node.image
+            self.assertIsNotNone(image.packed_file)
+            self.assertEqual(bytes(image.packed_file.data), expected)
+            self.assertGreater(image.pixels[1], image.pixels[0])
+
     def test_make_and_set_eye_material_builds_uv_iris_sclera_pupil_and_cornea(self):
         class FakeSocket:
             def __init__(self, node, name, index):
