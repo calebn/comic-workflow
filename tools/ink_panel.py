@@ -390,6 +390,9 @@ class ActorPass2Spec:
 PropInitSource = Literal["composite", "cel_inside_mask"]
 _VALID_PROP_INIT_SOURCES = frozenset({"composite", "cel_inside_mask"})
 
+PropMode = Literal["generative", "deterministic_overlay"]
+_VALID_PROP_MODES = frozenset({"generative", "deterministic_overlay"})
+
 
 def validate_prop_init_source(value: Any, label: str = "init_source") -> PropInitSource:
     """Validate Pass 3 prop init_source mode ('composite' or 'cel_inside_mask')."""
@@ -400,10 +403,20 @@ def validate_prop_init_source(value: Any, label: str = "init_source") -> PropIni
     return value  # type: ignore[return-value]
 
 
+def validate_prop_mode(value: Any, label: str = "mode") -> PropMode:
+    """Validate Pass 3 prop execution mode ('generative' or 'deterministic_overlay')."""
+    if not isinstance(value, str) or value not in _VALID_PROP_MODES:
+        raise ValueError(
+            f"{label} must be one of 'generative', 'deterministic_overlay', got {value!r}"
+        )
+    return value  # type: ignore[return-value]
+
+
 @dataclass(frozen=True)
 class PropPass3Spec:
     name: str
     prompt: str
+    mode: PropMode = "generative"
     character_lora: LoraSpec | None = None
     style_scale: float = 0.50
     seed: int = 42
@@ -416,6 +429,8 @@ class PropPass3Spec:
     feather_px: float = 5.0
     box_margin_px: int | None = None
     init_source: PropInitSource = "composite"
+    tint_strength: float = 0.45
+    edge_blend_px: float = 1.0
 
 
 def resolve_box_margin_px(
@@ -446,6 +461,7 @@ class PanelInkSpec:
     actor_head_bboxes: dict[str, tuple[int, int, int, int]] = field(default_factory=dict)
     prop_masks: dict[str, Path] = field(default_factory=dict)
     prop_bboxes: dict[str, tuple[int, int, int, int]] = field(default_factory=dict)
+    prop_overlays: dict[str, Path] = field(default_factory=dict)
     props: tuple[PropPass3Spec, ...] = ()
 
 
@@ -714,6 +730,36 @@ def validate_panel_spec(raw: Mapping[str, Any], *, base_dir: Path | None = None)
             if bbox is not None:
                 prop_bboxes[prop_key] = bbox
 
+    prop_overlays: dict[str, Path] = {}
+    if has_manifest and passes_obj.get("prop_overlays") is not None and root.get("prop_overlays") is not None:
+        raise ValueError("Provide 'prop_overlays' in either 'passes_manifest' or explicit spec, not both")
+    if has_manifest and passes_obj.get("prop_overlays") is not None:
+        raw_ov = _require_dict(passes_obj.get("prop_overlays"), "passes.prop_overlays")
+        ov_base = passes_base
+        ov_contain: Path | None = contain_base
+    else:
+        raw_ov_obj = root.get("prop_overlays") if has_manifest else passes_obj.get("prop_overlays")
+        raw_ov = _require_dict(raw_ov_obj, "prop_overlays") if raw_ov_obj is not None else {}
+        ov_base = resolved_base
+        ov_contain = None if has_manifest else contain_base
+    seen_ov: set[str] = set()
+    for raw_key, raw_entry in raw_ov.items():
+        ov_key = _require_safe_segment(raw_key, "prop_overlays key")
+        folded_ov = ov_key.casefold()
+        if folded_ov in seen_ov:
+            raise ValueError(f"Duplicate key in prop_overlays: {ov_key!r}")
+        seen_ov.add(folded_ov)
+        if isinstance(raw_entry, Mapping):
+            raw_ov_path = raw_entry.get("path")
+        else:
+            raw_ov_path = raw_entry
+        prop_overlays[ov_key] = _resolve_existing_file(
+            raw_ov_path,
+            ov_base,
+            f"prop_overlays[{ov_key!r}]",
+            contain_within=ov_contain,
+        )
+
     style_lora = _parse_lora_spec(root.get("style_lora"), resolved_base, "style_lora")
     cel_guide = parse_cel_guide_config(root.get("cel_guide"))
 
@@ -745,6 +791,7 @@ def validate_panel_spec(raw: Mapping[str, Any], *, base_dir: Path | None = None)
     props = _parse_props(
         root.get("props"),
         prop_masks=prop_masks,
+        prop_overlays=prop_overlays,
         resolved_base=resolved_base,
         allow_negative_phrases=allow_negative_phrases,
     )
@@ -765,6 +812,7 @@ def validate_panel_spec(raw: Mapping[str, Any], *, base_dir: Path | None = None)
         actor_head_bboxes=actor_head_bboxes,
         prop_masks=prop_masks,
         prop_bboxes=prop_bboxes,
+        prop_overlays=prop_overlays,
         props=props,
     )
 
@@ -907,6 +955,7 @@ def _parse_props(
     props_raw: Any,
     *,
     prop_masks: Mapping[str, Path],
+    prop_overlays: Mapping[str, Path] = (),  # type: ignore[assignment]
     resolved_base: Path,
     allow_negative_phrases: bool,
 ) -> tuple[PropPass3Spec, ...]:
@@ -915,20 +964,49 @@ def _parse_props(
     if not isinstance(props_raw, list):
         raise ValueError("props must be a list")
 
+    overlay_map = dict(prop_overlays) if prop_overlays else {}
     props: list[PropPass3Spec] = []
     seen_props: set[str] = set()
     for idx, entry in enumerate(props_raw):
         label = f"props[{idx}]"
         item = _require_dict(entry, label)
         name = _require_safe_segment(item.get("name"), f"{label}.name")
-        if name not in prop_masks:
-            raise ValueError(
-                f"{label}.name {name!r} not found in prop_masks ({sorted(prop_masks.keys())})"
-            )
+        mode = validate_prop_mode(item.get("mode", "generative"), f"{label}.mode")
         folded = name.casefold()
         if folded in seen_props:
             raise ValueError(f"Duplicate prop in props list: {name!r}")
         seen_props.add(folded)
+
+        if mode == "deterministic_overlay":
+            if name not in overlay_map:
+                raise ValueError(
+                    f"{label}.name {name!r} uses mode='deterministic_overlay' but is missing from prop_overlays ({sorted(overlay_map.keys())})"
+                )
+            raw_prompt = item.get("prompt", "")
+            prompt_text = "" if raw_prompt is None else str(raw_prompt).strip()
+            tint_strength = _require_finite_float(
+                item.get("tint_strength", 0.45), f"{label}.tint_strength", minimum=0.0, maximum=1.0
+            )
+            edge_blend_px = _require_finite_float(
+                item.get("edge_blend_px", 1.0), f"{label}.edge_blend_px", minimum=0.0, maximum=4.0
+            )
+            pad_px = _require_non_bool_int(item.get("pad_px", 28), f"{label}.pad_px", minimum=0)
+            props.append(
+                PropPass3Spec(
+                    name=name,
+                    prompt=prompt_text,
+                    mode=mode,
+                    pad_px=pad_px,
+                    tint_strength=tint_strength,
+                    edge_blend_px=edge_blend_px,
+                )
+            )
+            continue
+
+        if name not in prop_masks:
+            raise ValueError(
+                f"{label}.name {name!r} not found in prop_masks ({sorted(prop_masks.keys())})"
+            )
 
         init_source = validate_prop_init_source(
             item.get("init_source", "composite"),
@@ -947,7 +1025,7 @@ def _parse_props(
             default_dilate_px=9,
             default_feather_px=5.0,
         )
-        props.append(PropPass3Spec(name=name, init_source=init_source, **common))
+        props.append(PropPass3Spec(name=name, mode=mode, init_source=init_source, **common))
     return tuple(props)
 
 
@@ -1353,6 +1431,110 @@ def build_prop_pass3_input(
     return crop_in
 
 
+def composite_deterministic_overlay(
+    base_img: Any,
+    overlay_path_or_img: Path | str | Any,
+    *,
+    tint_strength: float = 0.45,
+    edge_blend_px: float = 1.0,
+    grain_seed: int = 17,
+) -> tuple[Any, dict[str, Any]]:
+    """Integrate a transparent comic-ink RGBA prop overlay into the already-inked panel.
+
+    Samples the surrounding crop ring around the overlay's opaque alpha to match the local
+    dark-ink floor and warm/cool ambient tint, adds deterministic micro-grain, and blends
+    with soft 1px alpha edge integration so the prop reads as hand-inked inside the panel.
+    """
+    Image, _, _, ImageFilter, _ = _lazy_import_pil()
+    np = _lazy_import_numpy()
+
+    clean_tint = _require_finite_float(tint_strength, "tint_strength", minimum=0.0, maximum=1.0)
+    clean_edge = _require_finite_float(edge_blend_px, "edge_blend_px", minimum=0.0, maximum=4.0)
+
+    base_rgb = base_img.convert("RGB")
+    full_w, full_h = base_rgb.size
+    if isinstance(overlay_path_or_img, (str, Path)):
+        with Image.open(Path(overlay_path_or_img)) as opened:
+            ov_rgba = opened.convert("RGBA")
+    else:
+        ov_rgba = overlay_path_or_img.convert("RGBA")
+    if ov_rgba.size != (full_w, full_h):
+        ov_rgba = ov_rgba.resize((full_w, full_h), Image.Resampling.LANCZOS)
+
+    base_arr = np.asarray(base_rgb, dtype=np.float32) / 255.0
+    ov_arr = np.asarray(ov_rgba, dtype=np.float32) / 255.0
+    ov_rgb = ov_arr[:, :, :3].copy()
+    ov_a = ov_arr[:, :, 3].copy()
+
+    opaque = ov_a > 0.25
+    if not opaque.any():
+        return base_rgb.copy(), {"applied": False, "opaque_px": 0}
+
+    # Build surrounding context ring (outside overlay by 4..18px) for local ink floor & ambient tint.
+    ov_mask_img = Image.fromarray((opaque.astype(np.uint8) * 255), mode="L")
+    outer_ring = np.asarray(ov_mask_img.filter(ImageFilter.MaxFilter(size=35)), dtype=np.uint8) > 128
+    inner_excl = np.asarray(ov_mask_img.filter(ImageFilter.MaxFilter(size=9)), dtype=np.uint8) > 128
+    ring = outer_ring & (~inner_excl)
+    if int(ring.sum()) < 24:
+        ring = outer_ring & (~opaque)
+    if int(ring.sum()) < 8:
+        ring = ~opaque
+
+    ctx_px = base_arr[ring]
+    ctx_luma = 0.2126 * ctx_px[:, 0] + 0.7152 * ctx_px[:, 1] + 0.0722 * ctx_px[:, 2]
+
+    # Sample local dark-ink floor (5th percentile dark ink RGB so pure black lifts to match the panel).
+    dark_sel = ctx_px[ctx_luma <= float(np.percentile(ctx_luma, 18))]
+    if dark_sel.shape[0] >= 4:
+        ink_floor = np.clip(np.percentile(dark_sel, 25, axis=0), 0.0, 0.20)
+    else:
+        ink_floor = np.array([0.04, 0.04, 0.05], dtype=np.float32)
+
+    # Sample local warm/cool ambient tint from surrounding midtones (clamped gently to protect canonical hues).
+    mid_sel = ctx_px[(ctx_luma >= 0.15) & (ctx_luma <= 0.85)]
+    if mid_sel.shape[0] >= 8:
+        mid_mean = np.mean(mid_sel, axis=0)
+    else:
+        mid_mean = np.mean(ctx_px, axis=0)
+    mid_l = max(float(0.2126 * mid_mean[0] + 0.7152 * mid_mean[1] + 0.0722 * mid_mean[2]), 1e-3)
+    raw_tint = np.clip(mid_mean / mid_l, 0.84, 1.18)
+    ambient_tint = (1.0 - clean_tint) + clean_tint * raw_tint
+
+    # Lift shadows/ink toward local ink floor and blend ambient tint into non-highlight tones.
+    ov_l = 0.2126 * ov_rgb[:, :, 0] + 0.7152 * ov_rgb[:, :, 1] + 0.0722 * ov_rgb[:, :, 2]
+    ink_w = np.clip(1.0 - ov_l / 0.20, 0.0, 1.0)[:, :, None]
+    integrated = ov_rgb * (1.0 - ink_w) + (ov_rgb + ink_floor[None, None, :] * (1.0 - ov_rgb)) * ink_w
+    tinted = np.clip(integrated * ambient_tint[None, None, :], 0.0, 1.0)
+    # Preserve bright specular glints pure without muddying them.
+    spec_w = np.clip((ov_l - 0.82) / 0.14, 0.0, 1.0)[:, :, None]
+    integrated = tinted * (1.0 - spec_w) + ov_rgb * spec_w
+
+    # Deterministic subtle paper/ink grain so flat cel patches match hand-inked texture.
+    rng = np.random.default_rng(grain_seed)
+    grain = rng.normal(0.0, 0.012, size=(full_h, full_w, 1)).astype(np.float32)
+    integrated = np.clip(integrated + grain * (1.0 - 0.6 * ink_w), 0.0, 1.0)
+
+    # Crisp soft edge integration without shrinking opaque interior.
+    if clean_edge > 0.0:
+        a_img = Image.fromarray(np.clip(np.rint(ov_a * 255.0), 0, 255).astype(np.uint8), mode="L")
+        soft_a = np.asarray(a_img.filter(ImageFilter.GaussianBlur(radius=clean_edge * 0.5)), dtype=np.float32) / 255.0
+        # Keep the interior solidly opaque and soften only the outer ~1px boundary.
+        blend_a = np.where(ov_a > 0.92, ov_a, np.maximum(ov_a * 0.55, soft_a))
+    else:
+        blend_a = ov_a
+
+    blend_a3 = np.clip(blend_a, 0.0, 1.0)[:, :, None]
+    out_arr = integrated * blend_a3 + base_arr * (1.0 - blend_a3)
+    out_img = Image.fromarray(np.clip(np.rint(out_arr * 255.0), 0, 255).astype(np.uint8), mode="RGB")
+    meta = {
+        "applied": True,
+        "opaque_px": int(opaque.sum()),
+        "ink_floor_rgb": [round(float(c), 4) for c in ink_floor],
+        "ambient_tint_rgb": [round(float(c), 4) for c in ambient_tint],
+    }
+    return out_img, meta
+
+
 def _actor_loras(spec: PanelInkSpec, actor: ActorPass2Spec | PropPass3Spec) -> tuple[list[str], list[float]]:
     paths: list[str] = []
     scales: list[float] = []
@@ -1452,9 +1634,12 @@ def _spec_to_job_payload(
     }
     if spec.props:
         payload["prop_masks"] = {k: str(v) for k, v in spec.prop_masks.items()}
+        if spec.prop_overlays:
+            payload["prop_overlays"] = {k: str(v) for k, v in spec.prop_overlays.items()}
         payload["props"] = [
             {
                 "name": prop.name,
+                "mode": prop.mode,
                 "prompt": prop.prompt,
                 "character_lora": (
                     {"path": str(prop.character_lora.path), "scale": prop.character_lora.scale}
@@ -1474,9 +1659,16 @@ def _spec_to_job_payload(
                     prop.pad_px, prop.dilate_px, prop.box_margin_px
                 ),
                 "init_source": prop.init_source,
+                "tint_strength": prop.tint_strength,
+                "edge_blend_px": prop.edge_blend_px,
                 "prop_bbox": (
                     list(spec.prop_bboxes[prop.name])
                     if prop.name in spec.prop_bboxes
+                    else None
+                ),
+                "overlay_path": (
+                    str(spec.prop_overlays[prop.name])
+                    if prop.name in spec.prop_overlays
                     else None
                 ),
                 "lora_paths": _actor_loras(spec, prop)[0],
@@ -1567,13 +1759,39 @@ def run_mlx_worker(job_path: Path, out_result_path: Path) -> dict[str, Any]:
         safe_key = _require_safe_segment(raw_key, "prop_masks key")
         prop_masks[safe_key] = Path(raw_val)
 
+    raw_prop_overlays = job.get("prop_overlays") or {}
+    if not isinstance(raw_prop_overlays, dict):
+        raise ValueError("prop_overlays must be an object")
+    prop_overlays: dict[str, Path] = {}
+    for raw_key, raw_val in raw_prop_overlays.items():
+        safe_key = _require_safe_segment(raw_key, "prop_overlays key")
+        prop_overlays[safe_key] = Path(raw_val)
+
     prop_boxes: dict[str, tuple[int, int, int, int]] = {}
     props = list(job.get("props") or [])
     for idx, prop in enumerate(props):
         name = _require_safe_segment(prop.get("name"), f"props[{idx}].name")
+        mode = validate_prop_mode(prop.get("mode", "generative"), f"props[{idx}].mode")
+        prop["name"] = name
+        prop["mode"] = mode
+        if mode == "deterministic_overlay":
+            ov_p = prop.get("overlay_path") or (str(prop_overlays[name]) if name in prop_overlays else None)
+            if not ov_p:
+                raise ValueError(f"props[{idx}].name {name!r} missing overlay_path for deterministic_overlay")
+            prop_overlays[name] = Path(ov_p)
+            if name in prop_masks:
+                prop_boxes[name] = compute_prop_box(
+                    prop_masks[name],
+                    full_w,
+                    full_h,
+                    prop_bbox=prop.get("prop_bbox"),
+                    pad_px=int(prop["pad_px"]),
+                )
+            else:
+                prop_boxes[name] = (0, 0, full_w, full_h)
+            continue
         if name not in prop_masks:
             raise ValueError(f"props[{idx}].name {name!r} not found in prop_masks")
-        prop["name"] = name
         prop_boxes[name] = compute_prop_box(
             prop_masks[name],
             full_w,
@@ -1738,11 +1956,34 @@ def run_mlx_worker(job_path: Path, out_result_path: Path) -> dict[str, Any]:
     final_path = out_dir / "final_composite.png"
     comp_seconds = round(time.monotonic() - t_comp, 3)
 
-    prop_outputs: dict[str, dict[str, str]] = {}
+    prop_outputs: dict[str, dict[str, Any]] = {}
     prop_timings: dict[str, float] = {}
     for prop in props:
         name = str(prop["name"])
+        mode = validate_prop_mode(prop.get("mode", "generative"), f"prop {name!r} mode")
         box = prop_boxes[name]
+
+        if mode == "deterministic_overlay":
+            t_prop = time.monotonic()
+            ov_path = prop_overlays[name]
+            comp_img, ov_meta = composite_deterministic_overlay(
+                comp_img,
+                ov_path,
+                tint_strength=float(prop.get("tint_strength", 0.45)),
+                edge_blend_px=float(prop.get("edge_blend_px", 1.0)),
+                grain_seed=int(prop.get("seed", 17)),
+            )
+            prop_out_path = out_dir / f"prop_{name}_out.png"
+            _atomic_save_png(comp_img.crop(box), prop_out_path)
+            prop_timings[name] = round(time.monotonic() - t_prop, 3)
+            prop_outputs[name] = {
+                "mode": "deterministic_overlay",
+                "overlay": str(ov_path),
+                "refined": str(prop_out_path),
+                "integration": ov_meta,
+            }
+            continue
+
         size = _require_non_bool_int(prop["size"], f"prop {name!r} size", minimum=16)
         if size % 16 != 0:
             raise ValueError(f"prop {name!r} size must be a multiple of 16, got {size}")
@@ -1793,6 +2034,7 @@ def run_mlx_worker(job_path: Path, out_result_path: Path) -> dict[str, Any]:
         prop_timings[name] = round(time.monotonic() - t_prop, 3)
 
         prop_outputs[name] = {
+            "mode": "generative",
             "input_crop": str(prop_in_path),
             "refined": str(prop_out_path),
         }
@@ -1882,13 +2124,26 @@ def _input_and_lora_hashes(spec: PanelInkSpec) -> tuple[dict[str, Any], dict[str
         },
     }
     if spec.props:
-        inputs["prop_masks"] = {
+        pm_hashes = {
             prop.name: {
                 "path": str(spec.prop_masks[prop.name]),
                 "sha256": sha256_file(spec.prop_masks[prop.name]),
             }
             for prop in spec.props
+            if prop.name in spec.prop_masks
         }
+        if pm_hashes:
+            inputs["prop_masks"] = pm_hashes
+        ov_hashes = {
+            prop.name: {
+                "path": str(spec.prop_overlays[prop.name]),
+                "sha256": sha256_file(spec.prop_overlays[prop.name]),
+            }
+            for prop in spec.props
+            if prop.name in spec.prop_overlays
+        }
+        if ov_hashes:
+            inputs["prop_overlays"] = ov_hashes
     loras: dict[str, Any] = {
         "style_lora": (
             {
@@ -2085,16 +2340,29 @@ def run_panel_pipeline(
         prop_outputs: dict[str, Any] = {}
         for prop in spec.props:
             entry = _require_dict(worker_props.get(prop.name), f"worker_res.props[{prop.name!r}]")
-            in_p = _require_output_within(
-                entry.get("input_crop"), resolved_out, f"props[{prop.name!r}].input_crop"
-            )
-            ref_p = _require_output_within(
-                entry.get("refined"), resolved_out, f"props[{prop.name!r}].refined"
-            )
-            prop_outputs[prop.name] = {
-                "input_crop": {"path": str(in_p), "sha256": sha256_file(in_p)},
-                "refined": {"path": str(ref_p), "sha256": sha256_file(ref_p)},
-            }
+            if prop.mode == "deterministic_overlay":
+                ref_p = _require_output_within(
+                    entry.get("refined"), resolved_out, f"props[{prop.name!r}].refined"
+                )
+                ov_p = Path(str(entry.get("overlay") or spec.prop_overlays[prop.name])).resolve()
+                prop_outputs[prop.name] = {
+                    "mode": "deterministic_overlay",
+                    "overlay": {"path": str(ov_p), "sha256": sha256_file(ov_p)},
+                    "refined": {"path": str(ref_p), "sha256": sha256_file(ref_p)},
+                    "integration": entry.get("integration", {}),
+                }
+            else:
+                in_p = _require_output_within(
+                    entry.get("input_crop"), resolved_out, f"props[{prop.name!r}].input_crop"
+                )
+                ref_p = _require_output_within(
+                    entry.get("refined"), resolved_out, f"props[{prop.name!r}].refined"
+                )
+                prop_outputs[prop.name] = {
+                    "mode": "generative",
+                    "input_crop": {"path": str(in_p), "sha256": sha256_file(in_p)},
+                    "refined": {"path": str(ref_p), "sha256": sha256_file(ref_p)},
+                }
         outputs_meta["props"] = prop_outputs
 
     receipt: dict[str, Any] = {

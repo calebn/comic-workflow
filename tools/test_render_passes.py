@@ -1184,6 +1184,79 @@ class RenderPassesTests(unittest.TestCase):
             self.assertIsNone(meta_no_head["head_azimuth_deg"])
             self.assertIsNone(meta_no_head["head_view"])
 
+    def test_overlay_props_blender_holdout_occlusion_and_comic_ink_rgba(self):
+        if not _HAS_BPY:
+            self.skipTest("Blender bpy unavailable")
+        bpy = _REAL_BPY
+        import numpy as np
+        from mathutils import Vector
+
+        with TemporaryDirectory() as tmp:
+            root = Path(tmp)
+            blend_path = root / "holdout_scene.blend"
+            bpy.ops.wm.read_factory_settings(use_empty=True)
+            scene = bpy.context.scene
+            # Back prop sphere on left/center (bright red); occluder cube in front on RIGHT half only!
+            bpy.ops.mesh.primitive_uv_sphere_add(radius=0.35, location=(0.0, 0.0, 1.0))
+            prop = bpy.context.active_object
+            prop.name = "TargetGem"
+            mat_p = bpy.data.materials.new("GemRed")
+            mat_p.use_nodes = True
+            bsdf = next(n for n in mat_p.node_tree.nodes if n.type == "BSDF_PRINCIPLED")
+            bsdf.inputs["Base Color"].default_value = (0.9, 0.1, 0.1, 1.0)
+            prop.data.materials.append(mat_p)
+
+            bpy.ops.mesh.primitive_cube_add(size=0.8, location=(0.42, -0.7, 1.0))
+            occluder = bpy.context.active_object
+            occluder.name = "FrontWall"
+            # Minimal armature so export_passes matches actor
+            arm_data = bpy.data.armatures.new("HeroA")
+            rig = bpy.data.objects.new("HeroA", arm_data)
+            scene.collection.objects.link(rig)
+
+            ld = bpy.data.lights.new("Key", "AREA")
+            ld.energy = 250.0
+            ld.size = 1.5
+            lo = bpy.data.objects.new("Key", ld)
+            scene.collection.objects.link(lo)
+            lo.location = Vector((-1.2, -2.2, 2.2))
+            lo.rotation_euler = (Vector((0.0, 0.0, 1.0)) - lo.location).normalized().to_track_quat("-Z", "Y").to_euler()
+
+            cd = bpy.data.cameras.new("Cam")
+            co = bpy.data.objects.new("Cam", cd)
+            scene.collection.objects.link(co)
+            scene.camera = co
+            co.location = Vector((0.0, -2.6, 1.0))
+            co.rotation_euler = (Vector((0.0, 0.0, 1.0)) - co.location).normalized().to_track_quat("-Z", "Y").to_euler()
+            bpy.ops.wm.save_as_mainfile(filepath=str(blend_path))
+
+            out_dir = root / "out_ov"
+            receipt = render_passes.export_passes(
+                blend_path=blend_path,
+                out_dir=out_dir,
+                actors=["HeroA"],
+                width=96,
+                height=96,
+                overlay_props="Gem=TargetGem",
+                overlay_supersample=2,
+            )
+            self.assertIn("prop_overlays", receipt)
+            self.assertIn("Gem", receipt["prop_overlays"])
+            self.assertIn("Gem", receipt["sha256"]["prop_overlays"])
+            ov_path = Path(receipt["prop_overlays"]["Gem"]["path"])
+            self.assertTrue(ov_path.is_file())
+            img = bpy.data.images.load(str(ov_path), check_existing=False)
+            try:
+                self.assertEqual(tuple(img.size), (96, 96))
+                arr = np.flipud(np.asarray(img.pixels[:], dtype=np.float32).reshape((96, 96, 4)))
+                # Left side of sphere is visible (opaque red + contour ink); right half is occluded by FrontWall (transparent!)
+                self.assertGreater(float(arr[48, 36, 3]), 0.8)
+                self.assertLess(float(arr[48, 56, 3]), 0.05)
+                # Corners are transparent
+                self.assertLess(float(arr[2, 2, 3]), 0.01)
+            finally:
+                bpy.data.images.remove(img)
+
 
 if __name__ == "__main__":
     unittest.main()
