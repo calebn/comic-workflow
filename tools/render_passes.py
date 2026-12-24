@@ -86,6 +86,155 @@ def prop_mask_filename(prop: str) -> str:
     return f"mask_prop_{slug}.png"
 
 
+def prop_overlay_filename(prop: str) -> str:
+    """Return the safe transparent RGBA PNG filename for a deterministic prop overlay."""
+    clean = _validate_safe_name(prop, "Prop")
+    slug = _NON_SLUG_RE.sub("_", clean).strip("_")
+    if not slug:
+        raise ValueError(
+            f"Prop name must contain alphanumeric or underscore characters: {clean!r}"
+        )
+    return f"overlay_{slug}.png"
+
+
+def _lanczos3_weights(src_len: int, dst_len: int) -> tuple[Any, Any]:
+    import numpy as np
+
+    scale = float(src_len) / float(dst_len)
+    support = 3.0 * max(1.0, scale)
+    dst_centers = (np.arange(dst_len, dtype=np.float32) + 0.5) * scale - 0.5
+    radius = int(math.ceil(support))
+    offsets = np.arange(-radius, radius + 1, dtype=np.int32)
+    idx = np.rint(dst_centers)[:, None].astype(np.int32) + offsets[None, :]
+    x = (idx.astype(np.float32) - dst_centers[:, None]) / max(1.0, scale)
+    ax = np.abs(x)
+    w = np.where(
+        ax < 1e-6,
+        1.0,
+        np.where(
+            ax < 3.0,
+            (np.sin(math.pi * x) / (math.pi * x))
+            * (np.sin(math.pi * x / 3.0) / (math.pi * x / 3.0)),
+            0.0,
+        ),
+    ).astype(np.float32)
+    w_sum = np.maximum(w.sum(axis=1, keepdims=True), 1e-6)
+    w /= w_sum
+    idx_clamped = np.clip(idx, 0, src_len - 1)
+    return idx_clamped, w
+
+
+def stylize_overlay_rgba(
+    lit_rgba_hi: Any,
+    mat_id_rgb_hi: Any,
+    out_width: int,
+    out_height: int,
+    *,
+    ink_rgb: tuple[float, float, float] = (0.04, 0.035, 0.045),
+    edge_px: int = 2,
+    mat_edge_threshold: float = 0.08,
+    crease_threshold: float = 0.28,
+) -> tuple[Any, list[int] | None]:
+    """Cel-quantize lit RGBA with comic-ink contours and downsample premultiplied via Lanczos-3.
+
+    Args:
+        lit_rgba_hi: Top-down float32 array `(H_hi, W_hi, 4)` in `[0, 1]` (sRGB-ready).
+        mat_id_rgb_hi: Top-down float32 array `(H_hi, W_hi, 3)` holding flat per-material ID colors.
+        out_width: Target 1x width.
+        out_height: Target 1x height.
+
+    Returns:
+        `(rgba_1x_float32, bbox_or_none)` where `bbox` is `[x0, y0, x1, y1]` covering `alpha > 12/255`.
+    """
+    import numpy as np
+
+    lit = np.clip(np.asarray(lit_rgba_hi, dtype=np.float32), 0.0, 1.0)
+    mid = np.asarray(mat_id_rgb_hi, dtype=np.float32)
+    if lit.ndim != 3 or lit.shape[2] != 4:
+        raise ValueError(f"lit_rgba_hi must have shape (H, W, 4), got {lit.shape}")
+    if mid.shape[:2] != lit.shape[:2] or mid.shape[2] != 3:
+        raise ValueError(f"mat_id_rgb_hi shape {mid.shape} must match lit_rgba_hi {lit.shape[:2]}x3")
+    clean_w = _require_non_bool_int(out_width, "out_width", minimum=1)
+    clean_h = _require_non_bool_int(out_height, "out_height", minimum=1)
+
+    rgb = lit[:, :, :3].copy()
+    alpha = lit[:, :, 3].copy()
+    opaque = alpha > 0.5
+
+    # Cel-quantize luminance while preserving hue/chroma and keeping tiny specular dots crisp.
+    luma = 0.2126 * rgb[:, :, 0] + 0.7152 * rgb[:, :, 1] + 0.0722 * rgb[:, :, 2]
+    bands = np.array([0.0, 0.22, 0.48, 0.74, 1.0], dtype=np.float32)
+    band_vals = np.array([0.16, 0.42, 0.72, 0.96], dtype=np.float32)
+    q_luma = np.zeros_like(luma)
+    for b_idx in range(len(band_vals)):
+        lo, hi = bands[b_idx], bands[b_idx + 1]
+        in_band = (luma >= lo) & (luma < hi if b_idx < len(band_vals) - 1 else luma <= hi)
+        q_luma = np.where(in_band, band_vals[b_idx], q_luma)
+    # Keep glossy bright highlights crisp (specular dot).
+    specular = luma > 0.86
+    blended_luma = np.where(specular, luma, 0.72 * q_luma + 0.28 * luma)
+    scale = np.where(luma > 1e-4, blended_luma / np.maximum(luma, 1e-4), 1.0)
+    cel_rgb = np.clip(rgb * scale[:, :, None], 0.0, 1.0)
+    # Gentle saturation lift so gold/ruby/bronze stay vivid under comic ink.
+    cel_l = (0.2126 * cel_rgb[:, :, 0] + 0.7152 * cel_rgb[:, :, 1] + 0.0722 * cel_rgb[:, :, 2])[:, :, None]
+    cel_rgb = np.clip(cel_l + (cel_rgb - cel_l) * 1.12, 0.0, 1.0)
+    cel_rgb = np.where(specular[:, :, None], np.clip(rgb * 1.06 + 0.04, 0.0, 1.0), cel_rgb)
+
+    # Outer silhouette contour (eroded inner border inside alpha).
+    h_hi, w_hi = opaque.shape
+    eroded = opaque.copy()
+    for _ in range(max(1, int(edge_px))):
+        up = np.pad(eroded[:-1, :], ((1, 0), (0, 0)), constant_values=False)
+        dn = np.pad(eroded[1:, :], ((0, 1), (0, 0)), constant_values=False)
+        lf = np.pad(eroded[:, :-1], ((0, 0), (1, 0)), constant_values=False)
+        rt = np.pad(eroded[:, 1:], ((0, 0), (0, 1)), constant_values=False)
+        eroded = eroded & up & dn & lf & rt
+    outer_edge = opaque & (~eroded)
+
+    # Internal material-boundary ink lines.
+    mat_diff = np.zeros_like(opaque)
+    for dy, dx in ((-1, 0), (1, 0), (0, -1), (0, 1)):
+        shifted = np.roll(mid, shift=(dy, dx), axis=(0, 1))
+        shifted_op = np.roll(opaque, shift=(dy, dx), axis=(0, 1))
+        diff = np.max(np.abs(mid - shifted), axis=2) > mat_edge_threshold
+        mat_diff |= opaque & shifted_op & diff
+
+    # Subtle internal luminance-crease ink (captures carved details like oak tree / feather bars).
+    gx = np.abs(np.diff(luma, axis=1, prepend=luma[:, :1]))
+    gy = np.abs(np.diff(luma, axis=0, prepend=luma[:1, :]))
+    crease_edge = opaque & ((gx + gy) > crease_threshold) & (~specular)
+
+    ink_mask = outer_edge | mat_diff | crease_edge
+    ink_col = np.array(ink_rgb, dtype=np.float32)
+    cel_rgb = np.where(ink_mask[:, :, None], ink_col[None, None, :], cel_rgb)
+
+    # Premultiplied-alpha separable Lanczos-3 downsample to avoid dark fringe halos.
+    premult = np.empty((h_hi, w_hi, 4), dtype=np.float32)
+    premult[:, :, :3] = cel_rgb * alpha[:, :, None]
+    premult[:, :, 3] = alpha
+
+    if (w_hi, h_hi) != (clean_w, clean_h):
+        x_idx, x_w = _lanczos3_weights(w_hi, clean_w)
+        y_idx, y_w = _lanczos3_weights(h_hi, clean_h)
+        horiz = np.sum(premult[:, x_idx, :] * x_w[None, :, :, None], axis=2)
+        down = np.sum(horiz[y_idx, :, :] * y_w[:, :, None, None], axis=1)
+        down = np.clip(down, 0.0, 1.0)
+    else:
+        down = premult
+
+    out = np.zeros_like(down)
+    out_a = down[:, :, 3]
+    vis = out_a > 1e-4
+    out[vis, :3] = np.clip(down[vis, :3] / np.maximum(out_a[vis, None], 1e-4), 0.0, 1.0)
+    out[:, :, 3] = out_a
+
+    ys, xs = np.nonzero(out_a > (12.0 / 255.0))
+    bbox: list[int] | None = None
+    if ys.size > 0 and xs.size > 0:
+        bbox = [int(xs.min()), int(ys.min()), int(xs.max()) + 1, int(ys.max()) + 1]
+    return out, bbox
+
+
 def _validate_prop_pattern(raw: Any, label: str) -> str:
     if not isinstance(raw, str):
         raise ValueError(f"{label} must be a string, got {type(raw).__name__}")
@@ -330,6 +479,7 @@ def pass_receipt(
     actor_metadata: Mapping[str, Mapping[str, Any]] | None = None,
     prop_masks: Mapping[str, Path | str] | None = None,
     prop_bboxes: Mapping[str, Sequence[int] | None] | None = None,
+    prop_overlays: Mapping[str, Mapping[str, Any]] | None = None,
 ) -> dict[str, Any]:
     """Build and hash the passes.json receipt for a completed pass export."""
     clean_actors = validate_actors(actors)
@@ -419,6 +569,38 @@ def pass_receipt(
         receipt["sha256"]["prop_masks"] = {
             prop: sha256_file(path) for prop, path in resolved_prop_masks.items()
         }
+    if prop_overlays is not None:
+        if not isinstance(prop_overlays, Mapping):
+            raise ValueError("prop_overlays must be a mapping")
+        ov_entries: dict[str, dict[str, Any]] = {}
+        ov_hashes: dict[str, str] = {}
+        for raw_key, raw_ov in prop_overlays.items():
+            ov_name = _validate_safe_name(raw_key, "Overlay prop")
+            if not isinstance(raw_ov, Mapping):
+                raise ValueError(f"prop_overlays[{ov_name!r}] must be a mapping")
+            raw_ov_path = raw_ov.get("path")
+            if not isinstance(raw_ov_path, (str, Path)) or not str(raw_ov_path).strip():
+                raise ValueError(f"prop_overlays[{ov_name!r}].path must be a non-empty path")
+            ov_path = Path(raw_ov_path)
+            ov_bbox = _validate_bbox(
+                raw_ov.get("bbox"),
+                clean_width,
+                clean_height,
+                f"prop_overlays[{ov_name!r}].bbox",
+            )
+            ov_ss = _require_non_bool_int(
+                raw_ov.get("supersample", 2),
+                f"prop_overlays[{ov_name!r}].supersample",
+                minimum=1,
+            )
+            ov_entries[ov_name] = {
+                "path": str(ov_path),
+                "bbox": ov_bbox,
+                "supersample": ov_ss,
+            }
+            ov_hashes[ov_name] = sha256_file(ov_path)
+        receipt["prop_overlays"] = ov_entries
+        receipt["sha256"]["prop_overlays"] = ov_hashes
     return receipt
 
 
@@ -487,8 +669,10 @@ def export_passes(
     depth_span: Sequence[float] | None = None,
     lineart_exclude: str | Sequence[str] | None = None,
     props: str | Sequence[str] | None = None,
+    overlay_props: str | Sequence[str] | None = None,
+    overlay_supersample: int = 2,
 ) -> dict[str, Any]:
-    """Render Lit, Depth, Freestyle Line Art, and Per-Actor/Per-Prop Mask passes via Blender."""
+    """Render Lit, Depth, Freestyle Line Art, Masks, and optional comic-ink RGBA overlays via Blender."""
     import bpy
     from bpy_extras.object_utils import world_to_camera_view
     from mathutils import Vector
@@ -499,6 +683,8 @@ def export_passes(
     explicit_span = validate_depth_span(depth_span) if depth_span is not None else None
     exclude_patterns = validate_lineart_exclude(lineart_exclude)
     prop_specs = parse_prop_specs(props)
+    overlay_specs = parse_prop_specs(overlay_props)
+    clean_ss = _require_non_bool_int(overlay_supersample, "overlay_supersample", minimum=1)
 
     def emission_material(name: str, rgba: tuple[float, float, float, float]) -> Any:
         mat = bpy.data.materials.new(name)
@@ -812,7 +998,14 @@ def export_passes(
         else compute_actor_depth_span(scene, actor_set)
     )
 
-    # 1. Lit pass (preserving scene lights, materials, and color management)
+    # 1. Lit pass (preserving scene lights, materials, world, and color management)
+    orig_world = scene.world
+    orig_vt = scene.view_settings.view_transform
+    orig_look = scene.view_settings.look
+    orig_exp = scene.view_settings.exposure
+    orig_gamma = scene.view_settings.gamma
+    orig_curve = scene.view_settings.use_curve_mapping
+
     scene.render.engine = "CYCLES"
     scene.cycles.device = "CPU"
     scene.cycles.samples = 16
@@ -893,6 +1086,206 @@ def export_passes(
             bpy.data.collections.remove(include_col)
     else:
         bpy.ops.render.render(write_still=True)
+
+    # 3b. Deterministic 2x-supersampled illustrated prop overlays (real scene lighting + Holdout occlusion)
+    prop_overlay_entries: dict[str, dict[str, Any]] | None = None
+    if overlay_specs:
+        import numpy as np
+
+        prop_overlay_entries = {}
+        saved_world = scene.world
+        saved_vt = scene.view_settings.view_transform
+        saved_look = scene.view_settings.look
+        saved_exp = scene.view_settings.exposure
+        saved_gamma = scene.view_settings.gamma
+        saved_curve = scene.view_settings.use_curve_mapping
+        saved_film = scene.render.film_transparent
+        saved_cm = scene.render.image_settings.color_mode
+        saved_res = (scene.render.resolution_x, scene.render.resolution_y)
+        saved_samples = scene.cycles.samples
+        saved_bounces = scene.cycles.max_bounces
+        saved_denoise = scene.cycles.use_denoising
+        saved_holdouts = {obj: obj.is_holdout for obj in scene.objects if obj.type == "MESH"}
+        saved_mats = {
+            obj: [slot.material for slot in obj.material_slots]
+            for obj in scene.objects
+            if obj.type == "MESH"
+        }
+        saved_slot_links = {
+            obj: [slot.link for slot in obj.material_slots]
+            for obj in scene.objects
+            if obj.type == "MESH"
+        }
+        # Restore original scene world and color management from Pass 1 so overlays match lit.png.
+        scene.world = orig_world
+        scene.view_settings.view_transform = orig_vt
+        scene.view_settings.look = orig_look
+        scene.view_settings.exposure = orig_exp
+        scene.view_settings.gamma = orig_gamma
+        scene.view_settings.use_curve_mapping = orig_curve
+
+        # Re-open clean material state by saving overlay pass before pass 4 material wipes:
+        # Note: at this point we are right AFTER pass 3 (Freestyle) so obj.data.materials are untouched!
+        def _id_color(idx: int) -> tuple[float, float, float, float]:
+            # Distinct well-spaced RGB triplets via golden-ratio hashing.
+            r = ((idx * 73 + 41) % 211 + 22) / 255.0
+            g = ((idx * 137 + 97) % 211 + 22) / 255.0
+            b = ((idx * 199 + 151) % 211 + 22) / 255.0
+            return (r, g, b, 1.0)
+
+        def _read_png_topdown(png_path: Path) -> Any:
+            img_b = bpy.data.images.load(str(png_path), check_existing=False)
+            try:
+                iw, ih = int(img_b.size[0]), int(img_b.size[1])
+                ch = int(img_b.channels)
+                arr = np.asarray(img_b.pixels[:], dtype=np.float32).reshape((ih, iw, ch))
+                arr = np.flipud(arr)
+                if ch == 3:
+                    a = np.ones((ih, iw, 1), dtype=np.float32)
+                    arr = np.concatenate([arr, a], axis=2)
+                return arr[:, :, :4].copy()
+            finally:
+                bpy.data.images.remove(img_b)
+
+        def _write_png_topdown(rgba_arr: Any, out_png: Path) -> None:
+            oh, ow = rgba_arr.shape[:2]
+            tmp_out = out_png.parent / f".{out_png.name}.tmp.png"
+            img_o = bpy.data.images.new(f"OverlayOut_{out_png.stem}", width=ow, height=oh, alpha=True)
+            try:
+                flipped = np.flipud(np.clip(rgba_arr, 0.0, 1.0)).astype(np.float32)
+                img_o.pixels.foreach_set(flipped.ravel())
+                img_o.filepath_raw = str(tmp_out)
+                img_o.file_format = "PNG"
+                img_o.save()
+                os.replace(tmp_out, out_png)
+            finally:
+                tmp_out.unlink(missing_ok=True)
+                bpy.data.images.remove(img_o)
+
+        try:
+            scene.render.use_freestyle = False
+            vl.use_freestyle = False
+            vl.material_override = None
+            scene.render.film_transparent = True
+            scene.render.image_settings.color_mode = "RGBA"
+            scene.render.resolution_x = clean_width * clean_ss
+            scene.render.resolution_y = clean_height * clean_ss
+
+            for ov_name, ov_patterns in overlay_specs:
+                ov_targets = [
+                    obj
+                    for obj in scene.objects
+                    if obj.type == "MESH"
+                    and not obj.hide_render
+                    and _matches_object_or_ancestor(obj, ov_patterns)
+                ]
+                ov_target_set = set(ov_targets)
+                for obj in saved_holdouts:
+                    obj.is_holdout = obj not in ov_target_set
+
+                raw_lit_tmp = out_dir / f".{ov_name}_ov_lit.tmp.png"
+                raw_id_tmp = out_dir / f".{ov_name}_ov_id.tmp.png"
+                created_id_mats: list[Any] = []
+                try:
+                    # Pass A: real scene lighting, world, and color management with Holdout occluders.
+                    scene.world = orig_world
+                    scene.view_settings.view_transform = orig_vt
+                    scene.view_settings.look = orig_look
+                    scene.view_settings.exposure = orig_exp
+                    scene.view_settings.gamma = orig_gamma
+                    scene.view_settings.use_curve_mapping = orig_curve
+                    scene.cycles.samples = 16
+                    scene.cycles.use_denoising = True
+                    scene.cycles.max_bounces = 4
+                    scene.render.filepath = str(raw_lit_tmp)
+                    bpy.ops.render.render(write_still=True)
+
+                    # Pass B: flat unique material-ID colors for crisp internal comic-ink borders.
+                    mat_name_to_id_mat: dict[str, Any] = {}
+                    next_id = 1
+                    for obj in ov_targets:
+                        if obj.data.users > 1:
+                            obj.data = obj.data.copy()
+                        if len(obj.material_slots) == 0:
+                            m_key = f"__obj__:{obj.name}"
+                            id_mat = mat_name_to_id_mat.get(m_key)
+                            if id_mat is None:
+                                id_mat = emission_material(f"OvID_{next_id}", _id_color(next_id))
+                                mat_name_to_id_mat[m_key] = id_mat
+                                created_id_mats.append(id_mat)
+                                next_id += 1
+                            obj.data.materials.append(id_mat)
+                        else:
+                            for slot_idx, slot in enumerate(obj.material_slots):
+                                orig_m = slot.material
+                                m_key = orig_m.name if orig_m is not None else f"__none__:{obj.name}:{slot_idx}"
+                                id_mat = mat_name_to_id_mat.get(m_key)
+                                if id_mat is None:
+                                    id_mat = emission_material(f"OvID_{next_id}", _id_color(next_id))
+                                    mat_name_to_id_mat[m_key] = id_mat
+                                    created_id_mats.append(id_mat)
+                                    next_id += 1
+                                slot.link = "DATA"
+                                slot.material = id_mat
+
+                    scene.view_settings.view_transform = "Raw"
+                    scene.view_settings.look = "None"
+                    scene.view_settings.exposure = 0.0
+                    scene.view_settings.gamma = 1.0
+                    scene.view_settings.use_curve_mapping = False
+                    scene.cycles.samples = 1
+                    scene.cycles.use_denoising = False
+                    scene.cycles.max_bounces = 0
+                    scene.render.filepath = str(raw_id_tmp)
+                    bpy.ops.render.render(write_still=True)
+
+                    lit_hi = _read_png_topdown(raw_lit_tmp)
+                    id_hi = _read_png_topdown(raw_id_tmp)[:, :, :3]
+                    stylized_1x, ov_bbox = stylize_overlay_rgba(
+                        lit_hi, id_hi, clean_width, clean_height
+                    )
+                    ov_out_path = out_dir / prop_overlay_filename(ov_name)
+                    _write_png_topdown(stylized_1x, ov_out_path)
+                    prop_overlay_entries[ov_name] = {
+                        "path": str(ov_out_path),
+                        "bbox": ov_bbox,
+                        "supersample": clean_ss,
+                    }
+                finally:
+                    raw_lit_tmp.unlink(missing_ok=True)
+                    raw_id_tmp.unlink(missing_ok=True)
+                    for obj in ov_targets:
+                        orig_list = saved_mats.get(obj, [])
+                        orig_links = saved_slot_links.get(obj, [])
+                        if len(obj.material_slots) == len(orig_list):
+                            for m_i, orig_m in enumerate(orig_list):
+                                if m_i < len(orig_links):
+                                    obj.material_slots[m_i].link = orig_links[m_i]
+                                obj.material_slots[m_i].material = orig_m
+                        else:
+                            obj.data.materials.clear()
+                            for m_i, orig_m in enumerate(orig_list):
+                                obj.data.materials.append(orig_m)
+                                if m_i < len(orig_links):
+                                    obj.material_slots[m_i].link = orig_links[m_i]
+                                    obj.material_slots[m_i].material = orig_m
+                    for id_mat in created_id_mats:
+                        bpy.data.materials.remove(id_mat)
+        finally:
+            for obj, prev_h in saved_holdouts.items():
+                obj.is_holdout = prev_h
+            scene.world = saved_world
+            scene.view_settings.view_transform = saved_vt
+            scene.view_settings.look = saved_look
+            scene.view_settings.exposure = saved_exp
+            scene.view_settings.gamma = saved_gamma
+            scene.view_settings.use_curve_mapping = saved_curve
+            scene.render.film_transparent = saved_film
+            scene.render.image_settings.color_mode = saved_cm
+            scene.render.resolution_x, scene.render.resolution_y = saved_res
+            scene.cycles.samples = saved_samples
+            scene.cycles.max_bounces = saved_bounces
+            scene.cycles.use_denoising = saved_denoise
 
     # 4. Per-actor and per-prop segmentation masks (white subject on pure black)
     scene.render.use_freestyle = False
@@ -990,6 +1383,7 @@ def export_passes(
         actor_metadata=actor_metadata,
         prop_masks=prop_mask_paths,
         prop_bboxes=prop_bboxes if prop_mask_paths is not None else None,
+        prop_overlays=prop_overlay_entries,
     )
     _atomic_write_text(
         out_dir / "passes.json",
@@ -1022,10 +1416,22 @@ def cli(argv: list[str] | None = None) -> int:
         default=None,
         help="Comma-separated prop substrings or Name=Pat1+Pat2 grouped specs to mask and project into passes.json",
     )
+    parser.add_argument(
+        "--overlay-props",
+        default=None,
+        help="Comma-separated prop specs (Name=Pat1+Pat2) exported as 2x-supersampled transparent comic-ink RGBA overlays with Holdout occluders",
+    )
+    parser.add_argument(
+        "--overlay-supersample",
+        type=int,
+        default=2,
+        help="Supersampling factor for --overlay-props (default: 2)",
+    )
     args = parser.parse_args(argv)
     actors = validate_actors(args.actors)
     lineart_exclude = validate_lineart_exclude(args.lineart_exclude)
     prop_specs = parse_prop_specs(args.props)
+    overlay_specs = parse_prop_specs(args.overlay_props)
     receipt = export_passes(
         blend_path=args.blend,
         out_dir=args.out,
@@ -1035,6 +1441,8 @@ def cli(argv: list[str] | None = None) -> int:
         depth_span=args.depth_span,
         lineart_exclude=lineart_exclude or None,
         props=args.props if prop_specs else None,
+        overlay_props=args.overlay_props if overlay_specs else None,
+        overlay_supersample=args.overlay_supersample,
     )
     print(json.dumps(receipt, indent=2))
     return 0

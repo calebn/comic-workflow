@@ -21,11 +21,17 @@ _ALLOWED_SPEC_KEYS = frozenset(
         "schema_version",
         "source_git_sha",
         "base_model",
+        "model_revisions",
+        "environment",
         "profiles",
         "style_lora",
         "heroes",
         "loras",
     }
+)
+_ALLOWED_MODEL_REVISION_KEYS = frozenset({"base_model_id", "revision", "quant", "sha256"})
+_ALLOWED_ENVIRONMENT_KEYS = frozenset(
+    {"blender_version", "mflux_version", "python_version", "files"}
 )
 _ALLOWED_STYLE_LORA_KEYS = frozenset({"name", "path", "spec", "scale"})
 _ALLOWED_HERO_KEYS = frozenset({"blend", "spec", "turnarounds"})
@@ -403,6 +409,72 @@ def package_assets(
         else None
     )
 
+    model_revisions: dict[str, dict[str, Any]] | None = None
+    if spec.get("model_revisions") is not None:
+        raw_mr = _require_mapping(spec["model_revisions"], "manifest.model_revisions")
+        model_revisions = {}
+        for mr_key, mr_val in raw_mr.items():
+            clean_key = _require_safe_segment(mr_key, "manifest.model_revisions key")
+            mr_entry = _require_mapping(mr_val, f"manifest.model_revisions[{clean_key!r}]")
+            _reject_unknown_keys(
+                mr_entry, _ALLOWED_MODEL_REVISION_KEYS, f"manifest.model_revisions[{clean_key!r}]"
+            )
+            cleaned_mr: dict[str, Any] = {
+                "base_model_id": _require_non_empty_str(
+                    mr_entry.get("base_model_id"),
+                    f"manifest.model_revisions[{clean_key!r}].base_model_id",
+                )
+            }
+            for opt_k in ("revision", "quant"):
+                if mr_entry.get(opt_k) is not None:
+                    cleaned_mr[opt_k] = _require_non_empty_str(
+                        mr_entry[opt_k],
+                        f"manifest.model_revisions[{clean_key!r}].{opt_k}",
+                    )
+            if mr_entry.get("sha256") is not None:
+                sha_str = _require_non_empty_str(
+                    mr_entry["sha256"],
+                    f"manifest.model_revisions[{clean_key!r}].sha256",
+                ).lower()
+                if not _SHA256_HEX_RE.match(sha_str):
+                    raise ValueError(
+                        f"manifest.model_revisions[{clean_key!r}].sha256 must be 64 lowercase hex chars"
+                    )
+                cleaned_mr["sha256"] = sha_str
+            model_revisions[clean_key] = cleaned_mr
+
+    env_meta: dict[str, Any] | None = None
+    env_files_to_copy: list[tuple[str, Path]] = []
+    if spec.get("environment") is not None:
+        raw_env = _require_mapping(spec["environment"], "manifest.environment")
+        _reject_unknown_keys(raw_env, _ALLOWED_ENVIRONMENT_KEYS, "manifest.environment")
+        env_meta = {}
+        for opt_k in ("blender_version", "mflux_version", "python_version"):
+            if raw_env.get(opt_k) is not None:
+                env_meta[opt_k] = _require_non_empty_str(
+                    raw_env[opt_k], f"manifest.environment.{opt_k}"
+                )
+        raw_env_files = raw_env.get("files")
+        if raw_env_files is not None:
+            if (
+                isinstance(raw_env_files, (str, bytes))
+                or not isinstance(raw_env_files, Sequence)
+            ):
+                raise ValueError("manifest.environment.files must be a list of file paths")
+            env_rel_list: list[str] = []
+            seen_env_names: set[str] = set()
+            for idx, raw_ef in enumerate(raw_env_files):
+                ef_src = _resolve_source_file(
+                    raw_ef, resolved_base, f"manifest.environment.files[{idx}]"
+                )
+                folded_name = ef_src.name.casefold()
+                if folded_name in seen_env_names:
+                    raise ValueError(f"Duplicate filename in manifest.environment.files: {ef_src.name!r}")
+                seen_env_names.add(folded_name)
+                env_files_to_copy.append((ef_src.name, ef_src))
+                env_rel_list.append(f"Environment/{ef_src.name}")
+            env_meta["files"] = env_rel_list
+
     if "profiles" not in spec or spec["profiles"] is None:
         raise ValueError("manifest.profiles is required")
 
@@ -559,6 +631,10 @@ def package_assets(
         profiles_target = stage_root / "Characters" / "render_profiles.json"
         _atomic_write_text(profiles_target, json.dumps(rewritten_profiles, indent=2) + "\n")
 
+        # 3b. Package optional environment lockfiles/specs -> Environment/<filename>
+        for env_name, env_src in env_files_to_copy:
+            _copy_regular_file(env_src, stage_root / "Environment" / env_name)
+
         # 4. Build checkpoint_manifest.json from every staged file
         file_entries: list[dict[str, Any]] = []
         for path in sorted(stage_root.rglob("*")):
@@ -581,6 +657,10 @@ def package_assets(
             "base_model": base_model,
             "files": file_entries,
         }
+        if model_revisions is not None:
+            checkpoint_manifest["model_revisions"] = model_revisions
+        if env_meta is not None:
+            checkpoint_manifest["environment"] = env_meta
         _atomic_write_text(
             stage_root / "checkpoint_manifest.json",
             json.dumps(checkpoint_manifest, indent=2) + "\n",
@@ -690,13 +770,50 @@ def verify_bundle(bundle_dir: Path) -> dict[str, Any]:
                 label=f"{profiles_rel}.{actor_label}.lora_path",
             )
 
-    return {
+    if "model_revisions" in manifest and manifest["model_revisions"] is not None:
+        raw_mr = _require_mapping(manifest["model_revisions"], "checkpoint_manifest.model_revisions")
+        for mr_key, mr_val in raw_mr.items():
+            mr_entry = _require_mapping(mr_val, f"checkpoint_manifest.model_revisions[{mr_key!r}]")
+            _require_non_empty_str(
+                mr_entry.get("base_model_id"),
+                f"checkpoint_manifest.model_revisions[{mr_key!r}].base_model_id",
+            )
+            if mr_entry.get("sha256") is not None:
+                sha_str = _require_non_empty_str(
+                    mr_entry["sha256"],
+                    f"checkpoint_manifest.model_revisions[{mr_key!r}].sha256",
+                ).lower()
+                if not _SHA256_HEX_RE.match(sha_str):
+                    raise ValueError(
+                        f"checkpoint_manifest.model_revisions[{mr_key!r}].sha256 is not a valid 64-char hex digest"
+                    )
+
+    if "environment" in manifest and manifest["environment"] is not None:
+        raw_env = _require_mapping(manifest["environment"], "checkpoint_manifest.environment")
+        raw_env_files = raw_env.get("files")
+        if raw_env_files is not None:
+            if isinstance(raw_env_files, (str, bytes)) or not isinstance(raw_env_files, Sequence):
+                raise ValueError("checkpoint_manifest.environment.files must be a list")
+            for idx, rel in enumerate(raw_env_files):
+                env_posix = _validate_bundle_relpath(rel, f"checkpoint_manifest.environment.files[{idx}]")
+                env_str = env_posix.as_posix()
+                if env_str not in verified_relpaths:
+                    raise ValueError(
+                        f"checkpoint_manifest.environment.files[{idx}] {env_str!r} is missing from checkpoint_manifest.files"
+                    )
+
+    result: dict[str, Any] = {
         "schema_version": SCHEMA_VERSION,
         "bundle_dir": str(bundle_root),
         "verified_files": len(verified_relpaths),
         "source_git_sha": manifest.get("source_git_sha"),
         "base_model": manifest.get("base_model"),
     }
+    if "model_revisions" in manifest and manifest["model_revisions"] is not None:
+        result["model_revisions"] = manifest["model_revisions"]
+    if "environment" in manifest and manifest["environment"] is not None:
+        result["environment"] = manifest["environment"]
+    return result
 
 
 def cli(argv: list[str] | None = None) -> int:

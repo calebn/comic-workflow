@@ -1520,6 +1520,103 @@ class CompilePanelSpecTests(unittest.TestCase):
                     {**shot_c1, "rear_head_azimuth_deg": 181.0}, profiles, passes_c4_front
                 )
 
+    def test_phase2_3_overlay_mode_pose_fidelity_expression_and_scene_elements(self):
+        with TemporaryDirectory() as tmp:
+            root = Path(tmp)
+            passes_dir = root / "passes"
+            passes_path = _write_passes_fixture(
+                passes_dir,
+                actors={"HeroA": {"camera_azimuth_deg": 12.0, "head_bbox": [80, 20, 140, 80]}},
+            )
+            ov_path = passes_dir / "overlay_Charm.png"
+            ov_path.write_bytes(b"\x89PNG\r\n\x1a\n" + b"\x00" * 32)
+            pdata = json.loads(passes_path.read_text(encoding="utf-8"))
+            pdata["prop_overlays"] = {
+                "Charm": {"path": str(ov_path), "bbox": [10, 10, 40, 40], "supersample": 2}
+            }
+            passes_path.write_text(json.dumps(pdata), encoding="utf-8")
+
+            profiles = {"HeroA": {"appearance": "hero", "hair": "dark", "wardrobe": "cloak"}}
+            shot = {
+                "panel_id": "P_NEW",
+                "scene_setting": "stone hall",
+                "required_scene_elements": [
+                    "StudyTable",
+                    {
+                        "name": "HallStatue",
+                        "mesh_pattern": "Statue",
+                        "description": "Stone statue visible behind hero",
+                    },
+                ],
+                "actors": [{"name": "HeroA", "expression": "grim determined scowl"}],
+                "props": [{"name": "Charm", "mode": "deterministic_overlay", "tint_strength": 0.5}],
+            }
+            ink_spec, invariants = compile_panel_spec.compile_panel(shot, profiles, passes_path)
+            self.assertEqual(ink_spec["props"][0]["mode"], "deterministic_overlay")
+            check_ids = {c["id"]: c for c in invariants["checks"]}
+            self.assertIn("pose_and_silhouette_fidelity", check_ids)
+            self.assertTrue(check_ids["pose_and_silhouette_fidelity"]["critical"])
+            self.assertIn("actor_expression:HeroA", check_ids)
+            self.assertTrue(check_ids["actor_expression:HeroA"]["critical"])
+            self.assertIn("grim determined scowl", check_ids["actor_expression:HeroA"]["expected"])
+            self.assertIn("required_scene_geometry:StudyTable", check_ids)
+            self.assertIn("required_scene_geometry:HallStatue", check_ids)
+            self.assertTrue(check_ids["required_scene_geometry:StudyTable"]["critical"])
+
+            # Missing overlay entry in passes.json rejects deterministic_overlay cleanly
+            with self.assertRaisesRegex(ValueError, "prop_overlays"):
+                compile_panel_spec.compile_panel(
+                    {**shot, "props": [{"name": "Missing", "mode": "deterministic_overlay"}]},
+                    profiles,
+                    passes_path,
+                )
+
+    def test_actor_expression_check_omitted_for_rear_head_and_preserved_for_profile(self):
+        with TemporaryDirectory() as tmp:
+            root = Path(tmp)
+            profiles = {"HeroA": {"appearance": "scout", "hair": "dark", "wardrobe": "cloak"}}
+            base_shot = {
+                "panel_id": "P_EXPR",
+                "scene_setting": "stone courtyard",
+                "actors": [{"name": "HeroA", "expression": "tense watchful glare"}],
+            }
+
+            # 150-degree rear-facing head skips Pass 2 -> omit actor_expression check
+            passes_rear = _write_passes_fixture(
+                root / "passes_rear",
+                actors={
+                    "HeroA": {
+                        "camera_azimuth_deg": 150.0,
+                        "head_azimuth_deg": 150.0,
+                        "head_view": "away from camera",
+                        "head_bbox": [80, 20, 140, 80],
+                    }
+                },
+            )
+            _, inv_rear = compile_panel_spec.compile_panel(base_shot, profiles, passes_rear)
+            rear_ids = {c["id"] for c in inv_rear["checks"]}
+            self.assertTrue(inv_rear["rig_states"]["HeroA"].get("pass2_skipped_rear_head"))
+            self.assertNotIn("actor_expression:HeroA", rear_ids)
+
+            # Glancing-back profile (body away 165 deg, head profile 75 deg) runs Pass 2 -> keep critical expression check
+            passes_profile = _write_passes_fixture(
+                root / "passes_profile",
+                actors={
+                    "HeroA": {
+                        "camera_azimuth_deg": 165.0,
+                        "head_azimuth_deg": 75.0,
+                        "head_view": "profile",
+                        "head_bbox": [80, 20, 140, 80],
+                    }
+                },
+            )
+            _, inv_prof = compile_panel_spec.compile_panel(base_shot, profiles, passes_profile)
+            prof_checks = {c["id"]: c for c in inv_prof["checks"]}
+            self.assertFalse(inv_prof["rig_states"]["HeroA"].get("pass2_skipped_rear_head", False))
+            self.assertIn("actor_expression:HeroA", prof_checks)
+            self.assertTrue(prof_checks["actor_expression:HeroA"]["critical"])
+            self.assertEqual(prof_checks["actor_expression:HeroA"]["expected"], "tense watchful glare")
+
 
 if __name__ == "__main__":
     unittest.main()

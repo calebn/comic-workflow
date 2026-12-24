@@ -723,6 +723,268 @@ class PreflightSceneTests(unittest.TestCase):
                 ["Blue face"],
             )
 
+    def test_required_scene_elements_and_surface_contacts_evaluators(self):
+        spec = preflight_scene.validate_preflight_spec(
+            {
+                "surface_contacts": [
+                    {
+                        "actor": "Garrik",
+                        "bone": "hand.L",
+                        "surface": "StudyTable",
+                        "max_distance_m": 0.05,
+                        "min_clearance_m": -0.02,
+                    }
+                ],
+                "required_scene_elements": [
+                    {"name": "StudyTable", "mesh_pattern": "Table", "min_px": 500, "max_dark_fraction": 0.75},
+                    "WallStatue",
+                ],
+            }
+        )
+        ok_surf = preflight_scene.evaluate_surface_contacts(
+            {"Garrik:hand.L~>StudyTable": 0.015}, spec.surface_contacts
+        )
+        self.assertEqual(ok_surf, [])
+        gap_surf = preflight_scene.evaluate_surface_contacts(
+            {"Garrik:hand.L~>StudyTable": 0.14}, spec.surface_contacts
+        )
+        self.assertEqual(gap_surf[0].code, "surface_contact_gap")
+        pen_surf = preflight_scene.evaluate_surface_contacts(
+            {"Garrik:hand.L~>StudyTable": -0.06}, spec.surface_contacts
+        )
+        self.assertEqual(pen_surf[0].code, "surface_contact_penetration")
+        # Separate max_penetrations flags penetration even when nearest clearance looks flush (+0.001m)
+        mixed_surf = preflight_scene.evaluate_surface_contacts(
+            {"Garrik:hand.L~>StudyTable": 0.001},
+            spec.surface_contacts,
+            max_penetrations={"Garrik:hand.L~>StudyTable": 0.20},
+        )
+        self.assertEqual(len(mixed_surf), 1)
+        self.assertEqual(mixed_surf[0].code, "surface_contact_penetration")
+        self.assertAlmostEqual(mixed_surf[0].measured, -0.20, places=5)
+
+        el_findings = preflight_scene.evaluate_required_scene_elements(
+            {
+                "StudyTable": {"mesh_found": True, "visible_px": 1800, "dark_fraction": 0.2},
+                "WallStatue": {"mesh_found": True, "visible_px": 250, "dark_fraction": 0.94},
+            },
+            spec.required_scene_elements,
+        )
+        self.assertEqual(len(el_findings), 1)
+        self.assertEqual(el_findings[0].code, "scene_element_too_dark")
+        self.assertEqual(el_findings[0].subject, "WallStatue")
+
+    def test_blender_required_scene_element_and_surface_contact(self):
+        if not _HAS_BPY:
+            self.skipTest("Blender bpy unavailable")
+        bpy = _REAL_BPY
+        from mathutils import Vector
+
+        with TemporaryDirectory() as tmp:
+            root = Path(tmp)
+            blend_path = root / "table_scene.blend"
+            bpy.ops.wm.read_factory_settings(use_empty=True)
+            scene = bpy.context.scene
+            bpy.ops.mesh.primitive_cube_add(size=1.0, location=(0.0, 0.0, 0.5))
+            table = bpy.context.active_object
+            table.name = "StudyTable"
+            table.scale = (1.4, 0.8, 0.5)
+
+            arm_data = bpy.data.armatures.new("Garrik")
+            rig = bpy.data.objects.new("Garrik", arm_data)
+            scene.collection.objects.link(rig)
+            bpy.context.view_layer.objects.active = rig
+            bpy.ops.object.mode_set(mode="EDIT")
+            hb = arm_data.edit_bones.new("hand.L")
+            # Cube center z=0.5 with scale.z=0.5 puts tabletop at z=0.75.
+            hb.head = (0.0, 0.0, 0.76)
+            hb.tail = (0.0, -0.05, 0.76)
+            bpy.ops.object.mode_set(mode="OBJECT")
+
+            cd = bpy.data.cameras.new("Cam")
+            co = bpy.data.objects.new("Cam", cd)
+            scene.collection.objects.link(co)
+            scene.camera = co
+            co.location = Vector((0.0, -3.5, 1.8))
+            co.rotation_euler = (Vector((0.0, 0.0, 0.8)) - co.location).normalized().to_track_quat("-Z", "Y").to_euler()
+            bpy.ops.wm.save_as_mainfile(filepath=str(blend_path))
+
+            spec = preflight_scene.validate_preflight_spec(
+                {
+                    "surface_contacts": [
+                        {"actor": "Garrik", "bone": "hand.L", "surface": "StudyTable", "max_distance_m": 0.04}
+                    ],
+                    "required_scene_elements": [
+                        {"name": "StudyTable", "mesh_pattern": "StudyTable", "min_px": 200}
+                    ],
+                }
+            )
+            report = preflight_scene.run_blender_preflight(blend_path, spec)
+            self.assertTrue(report.passed, report.to_dict())
+            self.assertGreater(report.checks["required_scene_elements"]["StudyTable"]["visible_px"], 200)
+
+    def test_blender_required_scene_element_offcenter_persp_and_ortho(self):
+        if not _HAS_BPY:
+            self.skipTest("Blender bpy unavailable")
+        bpy = _REAL_BPY
+        from mathutils import Vector
+
+        for cam_type in ("PERSP", "ORTHO"):
+            with TemporaryDirectory() as tmp:
+                blend_path = Path(tmp) / f"offcenter_{cam_type.lower()}.blend"
+                bpy.ops.wm.read_factory_settings(use_empty=True)
+                scene = bpy.context.scene
+                scene.render.resolution_x = 320
+                scene.render.resolution_y = 200
+
+                # Off-center upper-right prop far from the u=v diagonal to catch view_frame() corner swaps.
+                bpy.ops.mesh.primitive_cube_add(size=0.45, location=(1.1, 0.0, 0.55))
+                prop = bpy.context.active_object
+                prop.name = "OffCenterProp"
+
+                cd = bpy.data.cameras.new("Cam")
+                cd.type = cam_type
+                if cam_type == "ORTHO":
+                    cd.ortho_scale = 3.2
+                else:
+                    cd.lens = 35.0
+                co = bpy.data.objects.new("Cam", cd)
+                scene.collection.objects.link(co)
+                scene.camera = co
+                co.location = Vector((0.0, -3.5, 0.0))
+                co.rotation_euler = (
+                    (Vector((0.0, 0.0, 0.0)) - co.location).normalized().to_track_quat("-Z", "Y").to_euler()
+                )
+                bpy.ops.wm.save_as_mainfile(filepath=str(blend_path))
+
+                spec = preflight_scene.validate_preflight_spec(
+                    {
+                        "required_scene_elements": [
+                            {"name": "OffCenterProp", "mesh_pattern": "OffCenterProp", "min_px": 500}
+                        ]
+                    }
+                )
+                report = preflight_scene.run_blender_preflight(blend_path, spec)
+                self.assertTrue(report.passed, (cam_type, report.to_dict()))
+                stat = report.checks["required_scene_elements"]["OffCenterProp"]
+                self.assertGreater(stat["visible_px"], 1000, (cam_type, stat))
+
+    def test_blender_surface_contact_mixed_endpoints_flags_penetration(self):
+        if not _HAS_BPY:
+            self.skipTest("Blender bpy unavailable")
+        bpy = _REAL_BPY
+        from mathutils import Vector
+
+        with TemporaryDirectory() as tmp:
+            blend_path = Path(tmp) / "mixed_pen.blend"
+            bpy.ops.wm.read_factory_settings(use_empty=True)
+            scene = bpy.context.scene
+            bpy.ops.mesh.primitive_cube_add(size=1.0, location=(0.0, 0.0, 0.5))
+            table = bpy.context.active_object
+            table.name = "WorkTable"
+            table.scale = (1.4, 0.8, 0.5)  # z bounds: 0.25..0.75 (top at z=0.75)
+
+            arm_data = bpy.data.armatures.new("ActorA")
+            rig = bpy.data.objects.new("ActorA", arm_data)
+            scene.collection.objects.link(rig)
+            bpy.context.view_layer.objects.active = rig
+            bpy.ops.object.mode_set(mode="EDIT")
+            hb = arm_data.edit_bones.new("hand.L")
+            # One endpoint 1mm above tabletop, the other 20cm inside tabletop.
+            hb.head = (0.0, 0.0, 0.751)
+            hb.tail = (0.0, 0.0, 0.55)
+            bpy.ops.object.mode_set(mode="OBJECT")
+            bpy.ops.wm.save_as_mainfile(filepath=str(blend_path))
+
+            spec = preflight_scene.validate_preflight_spec(
+                {
+                    "surface_contacts": [
+                        {
+                            "actor": "ActorA",
+                            "bone": "hand.L",
+                            "surface": "WorkTable",
+                            "max_distance_m": 0.04,
+                            "min_clearance_m": -0.02,
+                        }
+                    ]
+                }
+            )
+            report = preflight_scene.run_blender_preflight(blend_path, spec)
+            self.assertFalse(report.passed, report.to_dict())
+            codes = [f.code for f in report.findings]
+            self.assertIn("surface_contact_penetration", codes)
+            self.assertGreaterEqual(
+                report.checks["surface_contacts"]["ActorA:hand.L~>WorkTable"]["max_penetration_m"],
+                0.19,
+            )
+
+    def test_blender_surface_contact_multimesh_penetration_and_valid_contact(self):
+        if not _HAS_BPY:
+            self.skipTest("Blender bpy unavailable")
+        bpy = _REAL_BPY
+
+        def _build_scene(blend_path: Path, *, head_z: float, tail_z: float, inset_z: float) -> None:
+            bpy.ops.wm.read_factory_settings(use_empty=True)
+            scene = bpy.context.scene
+            # Primary Table: z in [0.25, 0.75] (top at z=0.75).
+            bpy.ops.mesh.primitive_cube_add(size=1.0, location=(0.0, 0.0, 0.5))
+            table = bpy.context.active_object
+            table.name = "Table"
+            table.scale = (1.4, 0.8, 0.5)
+
+            # Secondary matching TableInset: thin 2cm slab centered at inset_z (top at inset_z + 0.01).
+            bpy.ops.mesh.primitive_cube_add(size=1.0, location=(0.0, 0.0, inset_z))
+            inset = bpy.context.active_object
+            inset.name = "TableInset"
+            inset.scale = (0.4, 0.4, 0.02)
+
+            arm_data = bpy.data.armatures.new("ActorA")
+            rig = bpy.data.objects.new("ActorA", arm_data)
+            scene.collection.objects.link(rig)
+            bpy.context.view_layer.objects.active = rig
+            bpy.ops.object.mode_set(mode="EDIT")
+            hb = arm_data.edit_bones.new("hand.L")
+            hb.head = (0.0, 0.0, head_z)
+            hb.tail = (0.0, 0.0, tail_z)
+            bpy.ops.object.mode_set(mode="OBJECT")
+            bpy.ops.wm.save_as_mainfile(filepath=str(blend_path))
+
+        spec = preflight_scene.validate_preflight_spec(
+            {
+                "surface_contacts": [
+                    {
+                        "actor": "ActorA",
+                        "bone": "hand.L",
+                        "surface": "Table",
+                        "max_distance_m": 0.04,
+                        "min_clearance_m": -0.02,
+                    }
+                ]
+            }
+        )
+
+        with TemporaryDirectory() as tmp:
+            # Case 1: tail embedded 20cm inside Table (z=0.55) while TableInset top sits 1mm below it
+            # (z=0.549). Nearby TableInset must NOT mask the 20cm penetration into Table.
+            pen_blend = Path(tmp) / "multimesh_pen.blend"
+            _build_scene(pen_blend, head_z=0.751, tail_z=0.55, inset_z=0.539)
+            pen_report = preflight_scene.run_blender_preflight(pen_blend, spec)
+            self.assertFalse(pen_report.passed, pen_report.to_dict())
+            self.assertIn("surface_contact_penetration", [f.code for f in pen_report.findings])
+            pen_check = pen_report.checks["surface_contacts"]["ActorA:hand.L~>Table"]
+            self.assertEqual(sorted(pen_check["meshes"]), ["Table", "TableInset"])
+            self.assertGreaterEqual(pen_check["max_penetration_m"], 0.19)
+
+            # Case 2: valid contact resting cleanly 5mm above TableInset (top at z=0.77) and above Table.
+            ok_blend = Path(tmp) / "multimesh_ok.blend"
+            _build_scene(ok_blend, head_z=0.775, tail_z=0.785, inset_z=0.76)
+            ok_report = preflight_scene.run_blender_preflight(ok_blend, spec)
+            self.assertTrue(ok_report.passed, ok_report.to_dict())
+            ok_check = ok_report.checks["surface_contacts"]["ActorA:hand.L~>Table"]
+            self.assertEqual(sorted(ok_check["meshes"]), ["Table", "TableInset"])
+            self.assertEqual(ok_check["max_penetration_m"], 0.0)
+            self.assertAlmostEqual(ok_check["clearance_m"], 0.005, places=3)
+
 
 if __name__ == "__main__":
     unittest.main()

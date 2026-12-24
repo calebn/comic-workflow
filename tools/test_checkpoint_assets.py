@@ -333,6 +333,46 @@ class CheckpointAssetsTests(unittest.TestCase):
             with self.assertRaisesRegex(ValueError, "Symlink not allowed"):
                 checkpoint_assets.verify_bundle(bundle)
 
+    def test_model_revisions_and_environment_files_packaged_and_verified(self):
+        with TemporaryDirectory() as tmp:
+            root = Path(tmp)
+            lora = root / "hero.safetensors"
+            lora.write_bytes(b"fake-lora")
+            lock_file = root / "requirements.lock"
+            lock_file.write_text("mflux==0.9.0\n", encoding="utf-8")
+            spec = {
+                "source_git_sha": "abcdef0123456789",
+                "base_model": "z-image-turbo-q8",
+                "model_revisions": {
+                    "z_image": {
+                        "base_model_id": "Tongyi-MAI/Z-Image-Turbo",
+                        "revision": "rev123",
+                        "quant": "q8",
+                        "sha256": "a" * 64,
+                    }
+                },
+                "environment": {
+                    "blender_version": "5.1.0",
+                    "mflux_version": "0.9.0",
+                    "python_version": "3.12",
+                    "files": [str(lock_file)],
+                },
+                "profiles": {"HeroA": {"lora_path": str(lora)}},
+                "loras": {"HeroA": {"path": str(lora)}},
+            }
+            bundle = root / "bundle"
+            manifest = checkpoint_assets.package_assets(spec, bundle)
+            self.assertEqual(manifest["model_revisions"]["z_image"]["quant"], "q8")
+            self.assertEqual(manifest["environment"]["files"], ["Environment/requirements.lock"])
+            self.assertTrue((bundle / "Environment/requirements.lock").is_file())
+            verified = checkpoint_assets.verify_bundle(bundle)
+            self.assertEqual(verified["model_revisions"]["z_image"]["revision"], "rev123")
+            self.assertEqual(verified["environment"]["blender_version"], "5.1.0")
+            # Tampering with packaged environment lockfile fails --verify
+            (bundle / "Environment/requirements.lock").write_text("tampered\n", encoding="utf-8")
+            with self.assertRaisesRegex(ValueError, "Byte size mismatch|SHA-256 mismatch"):
+                checkpoint_assets.verify_bundle(bundle)
+
 
 if __name__ == "__main__":
     unittest.main()

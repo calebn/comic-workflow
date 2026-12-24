@@ -2314,6 +2314,94 @@ class InkPanelTests(unittest.TestCase):
             with self.assertRaises(ValueError):
                 ink_panel.run_mlx_worker(job_path, res_path)
 
+    def test_deterministic_overlay_blends_ambient_tint_and_ink_floor(self):
+        try:
+            from PIL import Image
+            import numpy as np
+        except ModuleNotFoundError:
+            self.skipTest("PIL/numpy unavailable")
+
+        # Warm golden-brown surrounding ink panel (warm dark sepia ink floor + warm amber midtones)
+        base = Image.new("RGB", (96, 96), (170, 120, 60))
+        arr_b = np.asarray(base, dtype=np.uint8).copy()
+        arr_b[:20, :] = (28, 16, 10)  # warm sepia dark ink floor
+        base = Image.fromarray(arr_b, mode="RGB")
+
+        # Overlay: bright neutral grey disc with pure-black outline on transparent background
+        ov = Image.new("RGBA", (96, 96), (0, 0, 0, 0))
+        arr_o = np.asarray(ov, dtype=np.uint8).copy()
+        yy, xx = np.mgrid[0:96, 0:96]
+        r2 = (xx - 48) ** 2 + (yy - 48) ** 2
+        inside = r2 <= 14 ** 2
+        ring = inside & (r2 >= 12 ** 2)
+        arr_o[inside] = (180, 180, 180, 255)
+        arr_o[ring] = (0, 0, 0, 255)
+        ov = Image.fromarray(arr_o, mode="RGBA")
+
+        out_img, meta = ink_panel.composite_deterministic_overlay(
+            base, ov, tint_strength=0.6, edge_blend_px=1.0, grain_seed=42
+        )
+        self.assertTrue(meta["applied"])
+        self.assertGreater(meta["opaque_px"], 400)
+        out_arr = np.asarray(out_img, dtype=np.float32)
+        # Warm ambient tint warms R > B on the neutral grey interior
+        center_r, center_g, center_b = out_arr[48, 48]
+        self.assertGreater(center_r, center_b + 8.0)
+        # Surrounding background corner stays untouched
+        np.testing.assert_allclose(out_arr[90, 90], [170, 120, 60], atol=1.0)
+        # Pure black contour lifts gently toward local ink floor
+        self.assertGreater(float(out_arr[48, 35, 0]), 5.0)
+
+        # Fully opaque overlay does not crash when computing background ring percentile
+        full_ov = Image.new("RGBA", (32, 32), (120, 120, 120, 255))
+        full_base = Image.new("RGB", (32, 32), (80, 60, 40))
+        _, full_meta = ink_panel.composite_deterministic_overlay(full_base, full_ov)
+        self.assertTrue(full_meta["applied"])
+
+    def test_deterministic_overlay_preserves_seed_and_validates_prompt(self):
+        with TemporaryDirectory() as tmp:
+            root = Path(tmp)
+            passes_dir = root / "passes"
+            passes_dir.mkdir()
+            png = _make_png(256, 192)
+            for fname in ("lit.png", "lineart.png", "mask_Hero.png", "overlay_Charm.png"):
+                (passes_dir / fname).write_bytes(png)
+            (passes_dir / "passes.json").write_text(
+                json.dumps(
+                    {
+                        "width": 256,
+                        "height": 192,
+                        "lit": "lit.png",
+                        "lineart": "lineart.png",
+                        "masks": {"Hero": "mask_Hero.png"},
+                        "prop_overlays": {"Charm": {"path": "overlay_Charm.png", "bbox": [10, 10, 30, 30]}},
+                    }
+                ),
+                encoding="utf-8",
+            )
+            spec = ink_panel.validate_panel_spec(
+                {
+                    "schema_version": 1,
+                    "passes_manifest": "passes/passes.json",
+                    "pass1": {"prompt": "gothic ink panel"},
+                    "actors": [{"name": "Hero", "prompt": "courier"}],
+                    "props": [{"name": "Charm", "mode": "deterministic_overlay", "seed": 17}],
+                },
+                base_dir=root,
+            )
+            self.assertEqual(spec.props[0].seed, 17)
+            with self.assertRaisesRegex(ValueError, "prompt must be a string"):
+                ink_panel.validate_panel_spec(
+                    {
+                        "schema_version": 1,
+                        "passes_manifest": "passes/passes.json",
+                        "pass1": {"prompt": "gothic ink panel"},
+                        "actors": [{"name": "Hero", "prompt": "courier"}],
+                        "props": [{"name": "Charm", "mode": "deterministic_overlay", "prompt": 123}],
+                    },
+                    base_dir=root,
+                )
+
 
 if __name__ == "__main__":
     unittest.main()

@@ -3783,3 +3783,336 @@ class HeroRigsLookupAndHelperTests(unittest.TestCase):
                 bm_tail.free()
         finally:
             bpy.ops.wm.read_factory_settings(use_empty=True)
+
+    def test_phase1_rig_validation_primitives(self):
+        spec = hero_rigs.validate_hero_spec(
+            _minimal_spec(
+                Hero=_minimal_hero(
+                    clothes=[
+                        {
+                            "asset": "beard",
+                            "rgba": [0.5, 0.5, 0.5, 1.0],
+                            "round_beard": {
+                                "lower_width_scale": 1.32,
+                                "chin_lift_m": 0.016,
+                                "lower_fraction": 0.66,
+                            },
+                        }
+                    ],
+                    attachments=[
+                        {
+                            "name": "Sleeves",
+                            "type": "billowy_sleeves",
+                            "rgba": [0.85, 0.80, 0.68, 1.0],
+                            "trim_rgba": [0.82, 0.58, 0.14, 1.0],
+                        },
+                        {
+                            "name": "EarDrops",
+                            "type": "earrings",
+                            "anchor_to_ears": True,
+                            "drops": [
+                                {
+                                    "anchor": "lobe",
+                                    "radius": 0.009,
+                                    "shape": "coin",
+                                    "rgba": [0.95, 0.72, 0.14, 1.0],
+                                },
+                                {
+                                    "anchor": "tip",
+                                    "radius": 0.007,
+                                    "shape": "teardrop",
+                                    "rgba": [0.86, 0.05, 0.08, 1.0],
+                                },
+                            ],
+                        },
+                        {
+                            "name": "Archery",
+                            "type": "archery_carry",
+                            "side": "L",
+                            "quiver_rgba": [0.1, 0.05, 0.02, 1.0],
+                            "bow_rgba": [0.18, 0.08, 0.03, 1.0],
+                            "cloak_clearance": 0.032,
+                        },
+                        {
+                            "name": "ThroatClasp",
+                            "type": "hand_and_eye_clasp",
+                            "offset": [0.0, -0.22, 0.14],
+                            "scale": 1.15,
+                            "ink_backplate": {"scale": 1.12, "recess_m": 0.0012},
+                        },
+                        {
+                            "name": "BrowScar",
+                            "type": "brow_scar",
+                            "side": "R",
+                            "rgba": [0.42, 0.34, 0.30, 1.0],
+                        },
+                        {
+                            "name": "Hat",
+                            "type": "blend",
+                            "blend_path": "props/hat.blend",
+                            "child_tweaks": [
+                                {
+                                    "match": "medallion",
+                                    "rotate_deg": [0.0, 0.0, 50.0],
+                                    "offset": [0.02, -0.01, 0.015],
+                                }
+                            ],
+                        },
+                    ],
+                )
+            )
+        )
+        atts = {a["name"]: a for a in spec["heroes"]["Hero"]["attachments"]}
+        self.assertEqual(atts["Sleeves"]["type"], "billowy_sleeves")
+        self.assertTrue(atts["EarDrops"]["anchor_to_ears"])
+        self.assertAlmostEqual(atts["Archery"]["cloak_clearance"], 0.032)
+        self.assertEqual(atts["ThroatClasp"]["type"], "hand_and_eye_clasp")
+        self.assertEqual(atts["BrowScar"]["side"], "R")
+        self.assertEqual(atts["Hat"]["child_tweaks"][0]["match"], "medallion")
+        self.assertAlmostEqual(
+            spec["heroes"]["Hero"]["clothes"][0]["round_beard"]["lower_width_scale"], 1.32
+        )
+        with self.assertRaises(ValueError):
+            hero_rigs.validate_hero_spec(
+                _minimal_spec(
+                    Bad=_minimal_hero(
+                        attachments=[
+                            {
+                                "name": "BadEar",
+                                "type": "earrings",
+                                "anchor_to_ears": False,
+                                "drops": [
+                                    {
+                                        "anchor": "tip",
+                                        "offset": [0.08, 0.0, 0.0],
+                                        "radius": 0.006,
+                                        "shape": "coin",
+                                        "rgba": [0.9, 0.7, 0.1, 1.0],
+                                    }
+                                ],
+                            }
+                        ]
+                    )
+                )
+            )
+
+    def test_phase1_blender_sleeves_ears_archery_and_scar(self):
+        if not _HAS_BPY:
+            self.skipTest("Blender bpy unavailable")
+        bpy = _REAL_BPY
+        import bmesh
+        from mathutils import Vector
+
+        bpy.ops.wm.read_factory_settings(use_empty=True)
+        try:
+            arm_data = bpy.data.armatures.new("TestArm")
+            rig = bpy.data.objects.new("TestArm", arm_data)
+            bpy.context.scene.collection.objects.link(rig)
+            bpy.context.view_layer.objects.active = rig
+            bpy.ops.object.mode_set(mode="EDIT")
+            for bname, head, tail in (
+                ("spine01", (0.0, 0.0, 1.15), (0.0, 0.0, 1.42)),
+                ("head", (0.0, 0.0, 1.52), (0.0, 0.0, 1.72)),
+                ("upperarm01.L", (0.16, 0.0, 1.38), (0.34, 0.0, 1.24)),
+                ("lowerarm01.L", (0.34, 0.0, 1.24), (0.46, 0.0, 1.12)),
+                ("lowerarm02.L", (0.46, 0.0, 1.12), (0.56, 0.0, 1.02)),
+                ("upperarm01.R", (-0.16, 0.0, 1.38), (-0.34, 0.0, 1.24)),
+                ("lowerarm01.R", (-0.34, 0.0, 1.24), (-0.46, 0.0, 1.12)),
+                ("lowerarm02.R", (-0.46, 0.0, 1.12), (-0.56, 0.0, 1.02)),
+            ):
+                eb = arm_data.edit_bones.new(bname)
+                eb.head = head
+                eb.tail = tail
+            bpy.ops.object.mode_set(mode="OBJECT")
+            col = bpy.context.scene.collection
+
+            # 1. Billowy sleeves: closed manifold + armature modifier + bone weights
+            sleeves = hero_rigs._build_billowy_sleeves_mesh(
+                "TestSleeves",
+                rig,
+                {
+                    "mirror": True,
+                    "side": "L",
+                    "shoulder_radius": 0.056,
+                    "bicep_radius": 0.082,
+                    "elbow_radius": 0.076,
+                    "wrist_radius": 0.038,
+                    "fold_amp": 0.007,
+                    "rgba": [0.85, 0.80, 0.68, 1.0],
+                    "roughness": 0.88,
+                },
+                col,
+            )
+            self.assertEqual(len(sleeves), 2)
+            for s_obj in sleeves:
+                bm_s = bmesh.new()
+                try:
+                    bm_s.from_mesh(s_obj.data)
+                    self.assertEqual(len([e for e in bm_s.edges if len(e.link_faces) != 2]), 0)
+                finally:
+                    bm_s.free()
+                self.assertTrue(any(m.type == "ARMATURE" for m in s_obj.modifiers))
+                self.assertGreaterEqual(len(s_obj.vertex_groups), 3)
+
+            # 2. Ear-anchored earrings sit flush against synthetic ears vertex group
+            bm_body = bmesh.new()
+            bmesh.ops.create_icosphere(bm_body, subdivisions=2, radius=0.09)
+            bmesh.ops.translate(bm_body, verts=bm_body.verts, vec=Vector((0.0, 0.0, 1.60)))
+            body_obj = hero_rigs._create_bmesh_object("TestBody", bm_body, col)
+            body_obj.parent = rig
+            vg_ears = body_obj.vertex_groups.new(name="ears")
+            ear_l_idxs = [v.index for v in body_obj.data.vertices if v.co.x > 0.075]
+            ear_r_idxs = [v.index for v in body_obj.data.vertices if v.co.x < -0.075]
+            vg_ears.add(ear_l_idxs + ear_r_idxs, 1.0, "REPLACE")
+            ear_obj = hero_rigs._build_earrings_mesh(
+                "TestEarrings",
+                rig,
+                "head",
+                {
+                    "mirror": True,
+                    "anchor_to_ears": True,
+                    "drops": [
+                        {
+                            "anchor": "tip",
+                            "anchor_shift": [0.0, 0.0, 0.0],
+                            "offset": [0.0, 0.0, 0.0],
+                            "radius": 0.006,
+                            "thickness": 0.002,
+                            "shape": "teardrop",
+                            "rgba": [0.9, 0.05, 0.08, 1.0],
+                            "metallic": 0.1,
+                            "roughness": 0.2,
+                            "hook_length": 0.009,
+                            "hook_rgba": [0.95, 0.72, 0.14, 1.0],
+                        }
+                    ],
+                },
+                col,
+                body_obj=body_obj,
+            )
+            tip_l = max((body_obj.matrix_world @ body_obj.data.vertices[i].co for i in ear_l_idxs), key=lambda p: abs(p.x))
+            ear_top_l = max((ear_obj.matrix_world @ v.co for v in ear_obj.data.vertices if (ear_obj.matrix_world @ v.co).x > 0), key=lambda p: p.z)
+            self.assertLess((ear_top_l - tip_l).length, 0.005)
+
+            # 3. Archery carry automatically clears a rear cloak slab
+            bm_cloak = bmesh.new()
+            bmesh.ops.create_cube(bm_cloak, size=0.40)
+            bmesh.ops.translate(bm_cloak, verts=bm_cloak.verts, vec=Vector((0.0, 0.25, 1.25)))
+            cloak_obj = hero_rigs._create_bmesh_object("TestCloak", bm_cloak, col)
+            cloak_max_y = max((cloak_obj.matrix_world @ v.co).y for v in cloak_obj.data.vertices)
+            archery = hero_rigs._build_archery_carry_mesh(
+                "TestArchery",
+                rig,
+                "spine01",
+                {
+                    "side": "L",
+                    "quiver_rgba": [0.1, 0.05, 0.02, 1.0],
+                    "bow_rgba": [0.18, 0.08, 0.03, 1.0],
+                    "fletching_rgba": [0.8, 0.76, 0.68, 1.0],
+                    "quiver_length": 0.50,
+                    "bow_length": 1.18,
+                    "cloak_clearance": 0.03,
+                },
+                col,
+                cloak_objs=(cloak_obj,),
+            )
+            archery_max_y = max((archery.matrix_world @ v.co).y for v in archery.data.vertices)
+            self.assertGreater(archery_max_y, cloak_max_y + 0.025)
+
+            # 4. Brow scar projects flush onto forehead skin
+            scar = hero_rigs._build_brow_scar_mesh(
+                "TestScar",
+                rig,
+                "head",
+                {
+                    "side": "R",
+                    "rgba": [0.44, 0.36, 0.32, 1.0],
+                    "roughness": 0.88,
+                    "scale": 1.0,
+                    "include_cheek_cuts": True,
+                },
+                col,
+                body_obj=body_obj,
+            )
+            self.assertGreater(len(scar.data.vertices), 20)
+        finally:
+            bpy.ops.wm.read_factory_settings(use_empty=True)
+
+    def test_child_tweaks_rotate_and_offset(self):
+        if not _HAS_BPY:
+            self.skipTest("Blender bpy unavailable")
+        bpy = _REAL_BPY
+        import bmesh
+        from mathutils import Vector
+
+        bpy.ops.wm.read_factory_settings(use_empty=True)
+        try:
+            bm = bmesh.new()
+            bmesh.ops.create_cube(bm, size=0.10)
+            cube = hero_rigs._create_bmesh_object("Bronze tree charm", bm, bpy.context.scene.collection)
+            before_center = sum((cube.matrix_world @ v.co for v in cube.data.vertices), Vector()) / len(cube.data.vertices)
+            hero_rigs._apply_child_tweaks(
+                [cube],
+                [{"match": "Bronze tree", "rotate_deg": [0.0, 0.0, 45.0], "offset": [0.02, -0.01, 0.03]}],
+            )
+            after_center = sum((cube.matrix_world @ v.co for v in cube.data.vertices), Vector()) / len(cube.data.vertices)
+            self.assertAlmostEqual(after_center.x - before_center.x, 0.02, places=4)
+            self.assertAlmostEqual(after_center.y - before_center.y, -0.01, places=4)
+            self.assertAlmostEqual(after_center.z - before_center.z, 0.03, places=4)
+        finally:
+            bpy.ops.wm.read_factory_settings(use_empty=True)
+
+    def test_rigid_cluster_moves_as_one_unit_with_anchor(self):
+        if not _HAS_BPY:
+            self.skipTest("Blender bpy unavailable")
+        bpy = _REAL_BPY
+        import bmesh
+        from mathutils import Euler, Vector
+
+        bpy.ops.wm.read_factory_settings(use_empty=True)
+        try:
+            col = bpy.context.scene.collection
+            def _mk(name, pos):
+                bm = bmesh.new()
+                bmesh.ops.create_cube(bm, size=0.04)
+                bmesh.ops.translate(bm, verts=bm.verts, vec=Vector(pos))
+                return hero_rigs._create_bmesh_object(name, bm, col)
+
+            band = _mk("04 • Hemp band", (-0.10, 0.0, 1.70))
+            m1 = _mk("05 • Feather", (-0.14, 0.0, 1.78))
+            m2 = _mk("08 • Tree charm", (-0.12, -0.02, 1.72))
+            bp = _mk("08 • Tree charm_InkBackplate", (-0.12, -0.018, 1.72))
+            bp.parent = m2
+            bp.matrix_parent_inverse = m2.matrix_world.inverted()
+
+            appended = [band, m1, m2, bp]
+            assembly = hero_rigs._assemble_rigid_cluster(
+                appended,
+                {
+                    "name": "HatClusterAssembly",
+                    "anchor_match": "04",
+                    "anchor_side": "R",
+                    "members": ["05", "08"],
+                    "lock_transforms": True,
+                },
+                col,
+            )
+            self.assertIs(assembly.parent, band)
+            self.assertIs(m1.parent, assembly)
+            self.assertIs(m2.parent, assembly)
+            self.assertIs(bp.parent, m2)
+            self.assertTrue(all(m1.lock_location))
+            d_before = (
+                sum((m1.matrix_world @ v.co for v in m1.data.vertices), Vector()) / len(m1.data.vertices)
+                - sum((m2.matrix_world @ v.co for v in m2.data.vertices), Vector()) / len(m2.data.vertices)
+            ).length
+            band.rotation_euler = Euler((0.2, -0.3, 0.8), "XYZ")
+            band.location += Vector((0.25, -0.10, 0.05))
+            bpy.context.view_layer.update()
+            d_after = (
+                sum((m1.matrix_world @ v.co for v in m1.data.vertices), Vector()) / len(m1.data.vertices)
+                - sum((m2.matrix_world @ v.co for v in m2.data.vertices), Vector()) / len(m2.data.vertices)
+            ).length
+            self.assertAlmostEqual(d_before, d_after, places=5)
+        finally:
+            bpy.ops.wm.read_factory_settings(use_empty=True)
