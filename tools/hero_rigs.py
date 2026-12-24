@@ -5679,6 +5679,43 @@ def _is_clothing_mask_modifier(mod: Any) -> bool:
     return True
 
 
+def _pack_material_images(actor_col: Any) -> None:
+    """Embed file textures feeding the hero's material outputs before saving."""
+    import bpy
+
+    pending = [
+        node
+        for obj in actor_col.all_objects
+        for slot in obj.material_slots
+        if slot.material and slot.material.node_tree
+        for node in slot.material.node_tree.nodes
+        if node.type == "OUTPUT_MATERIAL" and node.is_active_output
+    ]
+    seen = set()
+    while pending:
+        node = pending.pop()
+        if node in seen:
+            continue
+        seen.add(node)
+        pending.extend(
+            link.from_node for socket in node.inputs for link in socket.links
+            if link.is_valid and not link.is_muted
+        )
+        if node.type == "GROUP" and node.node_tree:
+            pending.extend(
+                n for n in node.node_tree.nodes if n.type == "GROUP_OUTPUT" and n.is_active_output
+            )
+        image = getattr(node, "image", None)
+        if not image or image.packed_file or image.source != "FILE":
+            continue
+        path = bpy.path.abspath(image.filepath, library=image.library)
+        if not Path(path).is_file():
+            raise FileNotFoundError(f"Missing hero texture {image.name!r} at {path!r}")
+        image.pack()
+        if not image.packed_file:
+            raise RuntimeError(f"Could not pack hero texture {image.name!r} at {path!r}")
+
+
 def build_hero_blend(
     actor: str,
     hero_spec: Mapping[str, Any],
@@ -5975,6 +6012,7 @@ def build_hero_blend(
 
     bpy.context.view_layer.update()
 
+    _pack_material_images(actor_col)
     blend_path = out_dir / f"{clean_actor}.blend"
     bpy.context.preferences.filepaths.save_version = 0
     tmp_blend: Path | None = None
