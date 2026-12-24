@@ -1313,6 +1313,34 @@ class HeroRigsLookupAndHelperTests(unittest.TestCase):
             self.assertEqual(bytes(image.packed_file.data), expected)
             self.assertGreater(image.pixels[1], image.pixels[0])
 
+    @unittest.skipUnless(_HAS_BPY, "requires Blender bpy")
+    def test_nested_material_requires_source_only_until_packed(self):
+        bpy = _REAL_BPY
+        bpy.ops.wm.read_factory_settings(use_empty=True)
+        self.addCleanup(bpy.ops.wm.read_factory_settings, use_empty=True)
+        bpy.ops.mesh.primitive_cube_add()
+        obj = bpy.context.object
+        tree = hero_rigs._set_matte_material(obj, "Cloth", (1, 1, 1, 1), 0.5).node_tree
+        group = tree.nodes.new("ShaderNodeGroup")
+        group.node_tree = shader = bpy.data.node_groups.new("Fabric", "ShaderNodeTree")
+        shader.interface.new_socket(name="Color", in_out="OUTPUT", socket_type="NodeSocketColor")
+        out = shader.nodes.new("NodeGroupOutput")
+        tex = shader.nodes.new("ShaderNodeTexImage")
+        shader.links.new(tex.outputs["Color"], out.inputs["Color"])
+        tree.links.new(group.outputs["Color"], tree.nodes["Principled BSDF"].inputs["Base Color"])
+        with TemporaryDirectory() as tmp:
+            source = Path(tmp) / "cloth.png"
+            bpy.data.images.new("cloth", width=2, height=2).save(filepath=str(source))
+            tex.image = bpy.data.images.load(str(source))
+            expected = source.read_bytes()
+            source.unlink()
+            with self.assertRaises(FileNotFoundError) as err:
+                hero_rigs._pack_material_images(bpy.context.scene.collection)
+            self.assertIn(source.name, str(err.exception))
+            tex.image.pack(data=expected, data_len=len(expected))
+            hero_rigs._pack_material_images(bpy.context.scene.collection)
+            self.assertEqual(bytes(tex.image.packed_file.data), expected)
+
     def test_make_and_set_eye_material_builds_uv_iris_sclera_pupil_and_cornea(self):
         class FakeSocket:
             def __init__(self, node, name, index):
@@ -1608,6 +1636,7 @@ class HeroRigsLookupAndHelperTests(unittest.TestCase):
                     self.users_collection = []
                     self.modifiers = []
                     self.hide_render = False
+                    self.material_slots = []
                     self.data = SimpleNamespace(bones={"head": object()}, materials=[])
 
             scene_col = make_col("Scene Collection")
@@ -2975,6 +3004,7 @@ class HeroRigsLookupAndHelperTests(unittest.TestCase):
                         if n.type == "TEX_IMAGE" and n.image and "TUNIC_Viking.png" in n.image.name
                     ]
                     self.assertEqual(len(tex_imgs), 1)
+                    self.assertIsNotNone(tex_imgs[0].image.packed_file)
                     bsdf = nt.nodes.get("Principled BSDF")
                     self.assertAlmostEqual(bsdf.inputs["Roughness"].default_value, 0.58, places=4)
                     self.assertAlmostEqual(
