@@ -451,6 +451,11 @@ class PanelTournamentTests(unittest.TestCase):
         with TemporaryDirectory() as tmp:
             root = Path(tmp)
             spec_path, invariants_path = _write_panel_fixture(root / "panel")
+            portrait = spec_path.parent / "portrait.safetensors"
+            portrait.write_bytes(b"ink")
+            source = json.loads(spec_path.read_text())
+            source["actors"][0]["style_lora_path"] = portrait.name
+            spec_path.write_text(json.dumps(source))
             out_dir = root / "tournament_out"
             plan = panel_tournament.run_tournament(
                 spec_path,
@@ -472,6 +477,8 @@ class PanelTournamentTests(unittest.TestCase):
             self.assertEqual(spec_101["actors"][0]["seed"], 101)
             self.assertEqual(spec_101["props"][0]["seed"], 201)
             self.assertTrue(Path(spec_42["passes_manifest"]).is_absolute())
+            for spec in (spec_42, spec_101):
+                self.assertEqual(spec["actors"][0]["style_lora_path"], str(portrait.resolve()))
 
     def test_idempotent_skip_render_and_pluggable_judge_cmd_subprocess(self):
         with TemporaryDirectory() as tmp:
