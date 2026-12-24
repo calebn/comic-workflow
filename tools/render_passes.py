@@ -1229,6 +1229,10 @@ def export_passes(
                                 slot.material = id_mat
 
                     scene.view_settings.view_transform = "Raw"
+                    scene.view_settings.look = "None"
+                    scene.view_settings.exposure = 0.0
+                    scene.view_settings.gamma = 1.0
+                    scene.view_settings.use_curve_mapping = False
                     scene.cycles.samples = 1
                     scene.cycles.use_denoising = False
                     scene.cycles.max_bounces = 0

@@ -1318,6 +1318,85 @@ class RenderPassesTests(unittest.TestCase):
             finally:
                 bpy.data.images.remove(img)
 
+    def test_overlay_props_material_id_pass_resets_exposure_for_boundary_ink(self):
+        if not _HAS_BPY:
+            self.skipTest("Blender bpy unavailable")
+        bpy = _REAL_BPY
+        import numpy as np
+        from mathutils import Vector
+
+        with TemporaryDirectory() as tmp:
+            root = Path(tmp)
+            blend_path = root / "exposure_id.blend"
+            bpy.ops.wm.read_factory_settings(use_empty=True)
+            scene = bpy.context.scene
+            # Strongly negative exposure would crush Pass B raw linear material IDs below mat_edge_threshold.
+            scene.view_settings.view_transform = "Standard"
+            scene.view_settings.exposure = -2.5
+            scene.view_settings.gamma = 0.6
+
+            bpy.ops.mesh.primitive_plane_add(size=1.2, location=(0.0, 0.0, 1.0))
+            plane = bpy.context.active_object
+            plane.name = "SplitProp"
+            plane.rotation_euler = (math.pi / 2.0, 0.0, 0.0)
+            bpy.ops.object.mode_set(mode="EDIT")
+            bpy.ops.mesh.subdivide(number_cuts=1)
+            bpy.ops.object.mode_set(mode="OBJECT")
+
+            # Identical bright gray color on both halves so ONLY the material-ID boundary draws the center ink line.
+            mat_a = bpy.data.materials.new("MatA")
+            mat_b = bpy.data.materials.new("MatB")
+            for m in (mat_a, mat_b):
+                m.use_nodes = True
+                bsdf = next(n for n in m.node_tree.nodes if n.type == "BSDF_PRINCIPLED")
+                bsdf.inputs["Base Color"].default_value = (0.8, 0.8, 0.8, 1.0)
+                bsdf.inputs["Emission Color"].default_value = (0.8, 0.8, 0.8, 1.0)
+                bsdf.inputs["Emission Strength"].default_value = 4.0
+                bsdf.inputs["Roughness"].default_value = 1.0
+                plane.data.materials.append(m)
+            for poly in plane.data.polygons:
+                poly.material_index = 0 if poly.center.x < 0.0 else 1
+
+            arm_data = bpy.data.armatures.new("HeroA")
+            rig = bpy.data.objects.new("HeroA", arm_data)
+            scene.collection.objects.link(rig)
+
+            ld = bpy.data.lights.new("Key", "AREA")
+            ld.energy = 800.0
+            ld.size = 2.0
+            lo = bpy.data.objects.new("Key", ld)
+            scene.collection.objects.link(lo)
+            lo.location = Vector((0.0, -2.5, 1.0))
+            lo.rotation_euler = (Vector((0.0, 0.0, 1.0)) - lo.location).normalized().to_track_quat("-Z", "Y").to_euler()
+
+            cd = bpy.data.cameras.new("Cam")
+            co = bpy.data.objects.new("Cam", cd)
+            scene.collection.objects.link(co)
+            scene.camera = co
+            co.location = Vector((0.0, -2.2, 1.0))
+            co.rotation_euler = (Vector((0.0, 0.0, 1.0)) - co.location).normalized().to_track_quat("-Z", "Y").to_euler()
+            bpy.ops.wm.save_as_mainfile(filepath=str(blend_path))
+
+            receipt = render_passes.export_passes(
+                blend_path=blend_path,
+                out_dir=root / "out_exp",
+                actors=["HeroA"],
+                width=96,
+                height=96,
+                overlay_props="Split=SplitProp",
+                overlay_supersample=2,
+            )
+            ov_path = Path(receipt["prop_overlays"]["Split"]["path"])
+            img = bpy.data.images.load(str(ov_path), check_existing=False)
+            try:
+                arr = np.flipud(np.asarray(img.pixels[:], dtype=np.float32).reshape((96, 96, 4)))
+                # Vertical center seam (x=46..50, interior y=30..66) must carry dark material-ID ink relative to adjacent flats.
+                seam_luma = float(arr[30:66, 47:49, :3].mean(axis=(0, 2)).min())
+                side_luma = float(arr[30:66, 30:40, :3].mean())
+                self.assertGreater(side_luma - seam_luma, 0.10, (side_luma, seam_luma))
+            finally:
+                bpy.data.images.remove(img)
+
 
 if __name__ == "__main__":
     unittest.main()
