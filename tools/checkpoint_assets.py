@@ -328,7 +328,20 @@ def _rewrite_profiles(
             f"Profile {actor_label!r} lora_path {raw_lora_path!r} could not be matched to any packaged LoRA"
         )
 
+    def _style_path(raw: Any, label: str) -> str:
+        path = Path(_require_non_empty_str(raw, label)).expanduser()
+        match = lora_lookup_by_src.get((profiles_dir / path).resolve())
+        if match is None:
+            match = lora_lookup_by_basename.get(path.name)
+        if match is None:
+            raise ValueError(f"{label} {raw!r} could not be matched to any packaged LoRA")
+        return match
+
     for actor_label, profile_dict in _iter_profile_actor_dicts(loaded):
+        if profile_dict.get("style_lora_path") is not None:
+            profile_dict["style_lora_path"] = _style_path(
+                profile_dict["style_lora_path"], f"{actor_label}.style_lora_path"
+            )
         if "lora_path" in profile_dict and profile_dict["lora_path"] is not None:
             raw_lp = _require_non_empty_str(profile_dict["lora_path"], f"{actor_label}.lora_path")
             matched_rel, matched_name = _match_lora_rel(raw_lp, actor_label, profile_dict)
@@ -361,18 +374,7 @@ def _rewrite_profiles(
         existing_style = loaded["style_lora"]
         if not isinstance(existing_style, dict):
             raise ValueError("profiles.style_lora must be a mapping when present")
-        raw_sp = _require_non_empty_str(existing_style.get("path"), "profiles.style_lora.path")
-        cand = Path(raw_sp).expanduser()
-        resolved_cand = (cand if cand.is_absolute() else (profiles_dir / cand)).resolve()
-        if resolved_cand in lora_lookup_by_src:
-            existing_style["path"] = lora_lookup_by_src[resolved_cand]
-        else:
-            base_match = lora_lookup_by_basename.get(cand.name)
-            if base_match is None:
-                raise ValueError(
-                    f"profiles.style_lora.path {raw_sp!r} could not be matched to any packaged LoRA"
-                )
-            existing_style["path"] = base_match
+        existing_style["path"] = _style_path(existing_style.get("path"), "profiles.style_lora.path")
 
     _scan_profiles_for_forbidden_paths(loaded, "render_profiles")
     return loaded
@@ -615,6 +617,7 @@ def package_assets(
                     style_obj["scale"], "manifest.style_lora.scale"
                 )
             style_lora_rel = f"../Models/LoRAs/{style_name}/{style_src.name}"
+            _register_lora_lookup(style_src, style_name, style_lora_rel, None)
 
         # 3. Rewrite and write Characters/render_profiles.json
         rewritten_profiles = _rewrite_profiles(
@@ -762,13 +765,14 @@ def verify_bundle(bundle_dir: Path) -> dict[str, Any]:
         )
 
     for actor_label, profile_dict in _iter_profile_actor_dicts(dict(profiles_obj)):
-        if "lora_path" in profile_dict and profile_dict["lora_path"] is not None:
-            _validate_characters_relative_asset(
-                profile_dict["lora_path"],
-                bundle_root=bundle_root,
-                manifest_relpaths=verified_relpaths,
-                label=f"{profiles_rel}.{actor_label}.lora_path",
-            )
+        for key in ("lora_path", "style_lora_path"):
+            if profile_dict.get(key) is not None:
+                _validate_characters_relative_asset(
+                    profile_dict[key],
+                    bundle_root=bundle_root,
+                    manifest_relpaths=verified_relpaths,
+                    label=f"{profiles_rel}.{actor_label}.{key}",
+                )
 
     if "model_revisions" in manifest and manifest["model_revisions"] is not None:
         raw_mr = _require_mapping(manifest["model_revisions"], "checkpoint_manifest.model_revisions")

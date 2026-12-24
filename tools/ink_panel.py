@@ -385,6 +385,7 @@ class ActorPass2Spec:
     box_margin_px: int | None = None
     allow_overlap: bool = False
     use_3d_head_bbox: bool = True
+    style_lora_path: Path | None = None
 
 
 PropInitSource = Literal["composite", "cel_inside_mask"]
@@ -465,13 +466,18 @@ class PanelInkSpec:
     props: tuple[PropPass3Spec, ...] = ()
 
 
+def _resolve_lora_path(raw: Any, base_dir: Path, label: str) -> Path:
+    path = _resolve_existing_file(raw, base_dir, label)
+    if path.suffix.lower() != ".safetensors":
+        raise ValueError(f"{label} must be a .safetensors file: {path}")
+    return path
+
+
 def _parse_lora_spec(raw: Any, base_dir: Path, label: str) -> LoraSpec | None:
     if raw is None:
         return None
     obj = _require_dict(raw, label)
-    path = _resolve_existing_file(obj.get("path"), base_dir, f"{label}.path")
-    if path.suffix.lower() != ".safetensors":
-        raise ValueError(f"{label}.path must be a .safetensors file: {path}")
+    path = _resolve_lora_path(obj.get("path"), base_dir, f"{label}.path")
     scale_raw = obj.get("scale", 1.0)
     scale = _require_finite_float(scale_raw, f"{label}.scale", minimum=0.0, strictly_greater=True)
     return LoraSpec(path=path, scale=scale)
@@ -927,6 +933,10 @@ def _parse_actors(
         actors.append(
             ActorPass2Spec(
                 name=name,
+                style_lora_path=(
+                    _resolve_lora_path(item["style_lora_path"], resolved_base, f"{label}.style_lora_path")
+                    if item.get("style_lora_path") is not None else None
+                ),
                 head_fraction=_require_finite_float(
                     item.get("head_fraction", 0.44),
                     f"{label}.head_fraction",
@@ -1547,8 +1557,11 @@ def composite_deterministic_overlay(
 def _actor_loras(spec: PanelInkSpec, actor: ActorPass2Spec | PropPass3Spec) -> tuple[list[str], list[float]]:
     paths: list[str] = []
     scales: list[float] = []
-    if spec.style_lora is not None and actor.style_scale > 0.0:
-        paths.append(str(spec.style_lora.path))
+    style_path = spec.style_lora.path if spec.style_lora is not None else None
+    if isinstance(actor, ActorPass2Spec) and actor.style_lora_path is not None:
+        style_path = actor.style_lora_path
+    if style_path is not None and actor.style_scale > 0.0:
+        paths.append(str(style_path))
         scales.append(float(actor.style_scale))
     if actor.character_lora is not None:
         paths.append(str(actor.character_lora.path))
@@ -2173,6 +2186,17 @@ def _input_and_lora_hashes(spec: PanelInkSpec) -> tuple[dict[str, Any], dict[str
             if actor.character_lora is not None
         },
     }
+    actor_styles = {
+        actor.name: {
+            "path": str(actor.style_lora_path),
+            "scale": actor.style_scale,
+            "sha256": sha256_file(actor.style_lora_path),
+        }
+        for actor in spec.actors
+        if actor.style_lora_path is not None and actor.style_scale > 0.0
+    }
+    if actor_styles:
+        loras["actor_style_loras"] = actor_styles
     if spec.props:
         prop_loras = {
             prop.name: {

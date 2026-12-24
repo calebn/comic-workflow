@@ -155,7 +155,7 @@ class ShotActorSpec:
     head_azimuth_deg: float | None = None
     head_view: str | None = None
     force_pass2_rear_head: bool = False
-    style_scale: float = 0.50
+    style_scale: float | None = None
     lora_scale: float | None = None
     seed: int = 42
     image_strength: float = 0.40
@@ -164,7 +164,7 @@ class ShotActorSpec:
     head_fraction: float = 0.44
     pad_px: int = 28
     pad_top_px: int | None = None
-    guide_blend: float = 0.18
+    guide_blend: float | None = None
     dilate_px: int = 17
     feather_px: float = 8.0
     box_margin_px: int | None = None
@@ -889,8 +889,9 @@ def _parse_shot_spec(
                 head_azimuth_deg=head_az,
                 head_view=head_view,
                 force_pass2_rear_head=force_pass2_rear_head,
-                style_scale=_require_finite_float(
-                    item.get("style_scale", 0.50), f"{label}.style_scale", minimum=0.0
+                style_scale=(
+                    _require_finite_float(item["style_scale"], f"{label}.style_scale", minimum=0.0)
+                    if "style_scale" in item else None
                 ),
                 lora_scale=lora_scale,
                 seed=_require_non_bool_int(item.get("seed", 42), f"{label}.seed", minimum=0),
@@ -917,11 +918,11 @@ def _parse_shot_spec(
                     if item.get("pad_top_px") is not None
                     else None
                 ),
-                guide_blend=_require_finite_float(
-                    item.get("guide_blend", 0.18),
-                    f"{label}.guide_blend",
-                    minimum=0.0,
-                    maximum=1.0,
+                guide_blend=(
+                    _require_finite_float(
+                        item["guide_blend"], f"{label}.guide_blend", minimum=0.0, maximum=1.0
+                    )
+                    if "guide_blend" in item else None
                 ),
                 dilate_px=dilate_px,
                 feather_px=_require_finite_float(
@@ -1706,7 +1707,11 @@ def compile_panel(
             expression=actor.expression,
             action=actor.pass2_action,
             lighting=ctx.lighting,
-            style_prefix=shot.style_prefix,
+            style_prefix=_optional_str(
+                ctx.profile.get("pass2_style_prefix"),
+                f"profiles[{actor.name!r}].pass2_style_prefix",
+                default=shot.style_prefix,
+            ),
             hood_state=ctx.hood_state,
             scene_has_candle=shot.scene_has_candle,
             allow_negative_phrases=shot.allow_negative_phrases,
@@ -1734,7 +1739,10 @@ def compile_panel(
                 "name": actor.name,
                 "prompt": pass2_prompt,
                 "character_lora": character_lora,
-                "style_scale": actor.style_scale,
+                "style_scale": (
+                    actor.style_scale if actor.style_scale is not None
+                    else ctx.profile.get("style_scale", 0.50)
+                ),
                 "seed": actor.seed,
                 "image_strength": actor.image_strength,
                 "steps": actor.steps,
@@ -1742,7 +1750,10 @@ def compile_panel(
                 "head_fraction": actor.head_fraction,
                 "pad_px": actor.pad_px,
                 "pad_top_px": actor.pad_top_px,
-                "guide_blend": actor.guide_blend,
+                "guide_blend": (
+                    actor.guide_blend if actor.guide_blend is not None
+                    else ctx.profile.get("pass2_guide_blend", 0.18)
+                ),
                 "dilate_px": actor.dilate_px,
                 "feather_px": actor.feather_px,
                 "box_margin_px": actor.box_margin_px,
@@ -1750,6 +1761,8 @@ def compile_panel(
                 "use_3d_head_bbox": actor.use_3d_head_bbox,
             }
         )
+        if ctx.profile.get("style_lora_path") is not None:
+            actor_entries[-1]["style_lora_path"] = ctx.profile["style_lora_path"]
 
     pass1_parts = [
         part.strip(" ,")
@@ -1931,6 +1944,8 @@ def compile_panel(
     if validated.style_lora is not None and isinstance(ink_spec_dict.get("style_lora"), dict):
         ink_spec_dict["style_lora"]["path"] = str(validated.style_lora.path)
     for actor_obj, actor_dict in zip(validated.actors, ink_spec_dict["actors"]):
+        if actor_obj.style_lora_path is not None:
+            actor_dict["style_lora_path"] = str(actor_obj.style_lora_path)
         if actor_obj.character_lora is not None and isinstance(
             actor_dict.get("character_lora"), dict
         ):
@@ -1986,7 +2001,12 @@ def _normalize_cli_paths(
 
     def _resolve_profile_loras(section: dict[str, Any]) -> None:
         for entry in section.values():
-            if isinstance(entry, dict) and isinstance(entry.get("lora_path"), str):
+            if not isinstance(entry, dict):
+                continue
+            if isinstance(entry.get("style_lora_path"), str):
+                path = Path(entry["style_lora_path"]).expanduser()
+                entry["style_lora_path"] = str((profiles_dir / path).resolve())
+            if isinstance(entry.get("lora_path"), str):
                 entry["lora_path"] = _resolve_relative_path(
                     entry["lora_path"], primary_dir=profiles_dir, fallback_dir=passes_dir
                 )

@@ -643,6 +643,8 @@ def _normalize_spec_paths_for_seed_copy(
     raw_actors = normalized.get("actors")
     if isinstance(raw_actors, list):
         for actor_obj, actor_dict in zip(parsed_spec.actors, raw_actors):
+            if actor_obj.style_lora_path is not None:
+                actor_dict["style_lora_path"] = str(actor_obj.style_lora_path)
             if actor_obj.character_lora is not None and isinstance(
                 actor_dict.get("character_lora"), dict
             ):

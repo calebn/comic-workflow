@@ -72,6 +72,7 @@ class CheckpointAssetsTests(unittest.TestCase):
                         "HeroA": {
                             "trigger": "heroa_tok",
                             "lora_path": str(hero_lora),
+                            "style_lora_path": str(style_lora),
                             "lora_scale": 0.9,
                             "appearance": "tall traveler with dense scratchboard ink shading",
                         },
@@ -146,6 +147,10 @@ class CheckpointAssetsTests(unittest.TestCase):
             )
             self.assertEqual(
                 bundled_profiles["style_lora"]["path"],
+                "../Models/LoRAs/InkStyle/ink_style.safetensors",
+            )
+            self.assertEqual(
+                bundled_profiles["HeroA"]["style_lora_path"],
                 "../Models/LoRAs/InkStyle/ink_style.safetensors",
             )
             # Prose word "scratchboard" is preserved cleanly
@@ -261,6 +266,7 @@ class CheckpointAssetsTests(unittest.TestCase):
             restored_root = restored_b.resolve()
             resolved_style_path = Path(compiled_spec["style_lora"]["path"]).resolve()
             resolved_char_path = Path(compiled_spec["actors"][0]["character_lora"]["path"]).resolve()
+            self.assertEqual(compiled_spec["actors"][0]["style_lora_path"], str(resolved_style_path))
             self.assertTrue(resolved_style_path.is_file())
             self.assertTrue(resolved_char_path.is_file())
             self.assertTrue(resolved_style_path.is_relative_to(restored_root))

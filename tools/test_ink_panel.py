@@ -1468,6 +1468,8 @@ class InkPanelTests(unittest.TestCase):
 
             style_lora = root / "style.safetensors"
             style_lora.write_bytes(b"style")
+            portrait = root / "portrait.safetensors"
+            portrait.write_bytes(b"portrait")
             char_lora = root / "krustus.safetensors"
             char_lora.write_bytes(b"krustus")
 
@@ -1482,6 +1484,7 @@ class InkPanelTests(unittest.TestCase):
                             "name": "Krustus",
                             "prompt": "gaunt bard portrait",
                             "character_lora": {"path": "krustus.safetensors", "scale": 0.9},
+                            "style_lora_path": portrait.name,
                             "style_scale": 0.6,
                             "pad_px": 16,
                             "size": 128,
@@ -1552,6 +1555,9 @@ class InkPanelTests(unittest.TestCase):
             self.assertEqual(len(gens), 3)
             for init_kwargs in inits:
                 self.assertIs(init_kwargs["bake_lora"], False)
+            self.assertEqual(inits[0]["lora_paths"], [str(style_lora.resolve())])
+            self.assertEqual(inits[1]["lora_paths"], [str(portrait.resolve()), str(char_lora.resolve())])
+            self.assertEqual(inits[1]["lora_scales"], [0.6, 0.9])
             self.assertEqual(
                 inits[2]["lora_paths"],
                 [str(style_lora.resolve()), str(char_lora.resolve())],

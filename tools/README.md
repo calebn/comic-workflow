@@ -106,6 +106,16 @@ Pipeline ownership and calibration rules:
 - Keep facial landmarks (scars, eyes, expressions) in Pass 2 (`guide_blend`), while rigid props use Pass 3 `cel_inside_mask` (with `ink_backplate` + grouped `--props "Name=Mesh+Mesh_InkBackplate"` and tight `dilate_px=1, feather_px=1.0` when small Freestyle-excluded props need crisp ink outlines).
 - Calibrate `image_strength` to `mflux` preservation semantics (`init_time_step = max(1, int(steps * image_strength))`; `time_steps = range(init_time_step, steps)`), keeping Pass 1 in `0.25-0.28` (`PASS1_MAX_IMAGE_STRENGTH = 0.34`) for organic drapery, Pass 2 `guide_blend` low (`0.05-0.14`) whenever Pass 1 shifts hats or horns to prevent double-exposure silhouettes, and Pass 3 `cel_inside_mask` in `0.40-0.54` (6-7 steps at `steps=11`, with `render_passes.py` masking background Freestyle lines behind excluded foreground props) so rigid micro-props preserve exact 3D counts, digits, and spokes with true hand-inked linework rather than raw cel sticker pastes (`0.58+`). Validate pipeline defaults against held-out unseen camera angles and poses rather than tuning solely on one panel.
 
+### Per-actor portrait style
+
+In a character profile, set `style_lora_path` to a `.safetensors` file relative to the profile catalog. Include extra portrait weights in the checkpoint's `loras` map. The compiler uses that file for the actor's Pass 2 head crop. Actors without a custom style, the full scene and generated props keep the panel style.
+
+Set `pass2_style_prefix` to the portrait adapter's trigger and style description. Omit it to inherit the shot prefix, or use an empty string to omit the prefix on that head.
+
+Set `style_scale` and `pass2_guide_blend` in the profile to tune the crop. The shot's actor fields `style_scale` and `guide_blend` take precedence, including zero. Without either setting, the compiler uses 0.50 for style and 0.18 for the guide. A style scale of zero disables the style for that head.
+
+Check `loras.actor_style_loras` in the dry run or receipt for each active override's path, scale and SHA-256. The prepared plan also lists each crop's effective `lora_paths` and `lora_scales`.
+
 ## Verification
 
 Run the standalone suite with ImageMagick 7, Python 3.12 and [uv](https://docs.astral.sh/uv/). The series test creates a separate comic in a temporary checkout, renders a PDF, and checks that the cast, lettering and approval exceptions stay local.
