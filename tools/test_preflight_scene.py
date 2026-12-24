@@ -723,6 +723,97 @@ class PreflightSceneTests(unittest.TestCase):
                 ["Blue face"],
             )
 
+    def test_required_scene_elements_and_surface_contacts_evaluators(self):
+        spec = preflight_scene.validate_preflight_spec(
+            {
+                "surface_contacts": [
+                    {
+                        "actor": "Garrik",
+                        "bone": "hand.L",
+                        "surface": "StudyTable",
+                        "max_distance_m": 0.05,
+                        "min_clearance_m": -0.02,
+                    }
+                ],
+                "required_scene_elements": [
+                    {"name": "StudyTable", "mesh_pattern": "Table", "min_px": 500, "max_dark_fraction": 0.75},
+                    "WallStatue",
+                ],
+            }
+        )
+        ok_surf = preflight_scene.evaluate_surface_contacts(
+            {"Garrik:hand.L~>StudyTable": 0.015}, spec.surface_contacts
+        )
+        self.assertEqual(ok_surf, [])
+        gap_surf = preflight_scene.evaluate_surface_contacts(
+            {"Garrik:hand.L~>StudyTable": 0.14}, spec.surface_contacts
+        )
+        self.assertEqual(gap_surf[0].code, "surface_contact_gap")
+        pen_surf = preflight_scene.evaluate_surface_contacts(
+            {"Garrik:hand.L~>StudyTable": -0.06}, spec.surface_contacts
+        )
+        self.assertEqual(pen_surf[0].code, "surface_contact_penetration")
+
+        el_findings = preflight_scene.evaluate_required_scene_elements(
+            {
+                "StudyTable": {"mesh_found": True, "visible_px": 1800, "dark_fraction": 0.2},
+                "WallStatue": {"mesh_found": True, "visible_px": 250, "dark_fraction": 0.94},
+            },
+            spec.required_scene_elements,
+        )
+        self.assertEqual(len(el_findings), 1)
+        self.assertEqual(el_findings[0].code, "scene_element_too_dark")
+        self.assertEqual(el_findings[0].subject, "WallStatue")
+
+    def test_blender_required_scene_element_and_surface_contact(self):
+        if not _HAS_BPY:
+            self.skipTest("Blender bpy unavailable")
+        bpy = _REAL_BPY
+        from mathutils import Vector
+
+        with TemporaryDirectory() as tmp:
+            root = Path(tmp)
+            blend_path = root / "table_scene.blend"
+            bpy.ops.wm.read_factory_settings(use_empty=True)
+            scene = bpy.context.scene
+            bpy.ops.mesh.primitive_cube_add(size=1.0, location=(0.0, 0.0, 0.5))
+            table = bpy.context.active_object
+            table.name = "StudyTable"
+            table.scale = (1.4, 0.8, 0.5)
+
+            arm_data = bpy.data.armatures.new("Garrik")
+            rig = bpy.data.objects.new("Garrik", arm_data)
+            scene.collection.objects.link(rig)
+            bpy.context.view_layer.objects.active = rig
+            bpy.ops.object.mode_set(mode="EDIT")
+            hb = arm_data.edit_bones.new("hand.L")
+            # Cube center z=0.5 with scale.z=0.5 puts tabletop at z=0.75.
+            hb.head = (0.0, 0.0, 0.76)
+            hb.tail = (0.0, -0.05, 0.76)
+            bpy.ops.object.mode_set(mode="OBJECT")
+
+            cd = bpy.data.cameras.new("Cam")
+            co = bpy.data.objects.new("Cam", cd)
+            scene.collection.objects.link(co)
+            scene.camera = co
+            co.location = Vector((0.0, -3.5, 1.8))
+            co.rotation_euler = (Vector((0.0, 0.0, 0.8)) - co.location).normalized().to_track_quat("-Z", "Y").to_euler()
+            bpy.ops.wm.save_as_mainfile(filepath=str(blend_path))
+
+            spec = preflight_scene.validate_preflight_spec(
+                {
+                    "surface_contacts": [
+                        {"actor": "Garrik", "bone": "hand.L", "surface": "StudyTable", "max_distance_m": 0.04}
+                    ],
+                    "required_scene_elements": [
+                        {"name": "StudyTable", "mesh_pattern": "StudyTable", "min_px": 200}
+                    ],
+                }
+            )
+            report = preflight_scene.run_blender_preflight(blend_path, spec)
+            self.assertTrue(report.passed, report.to_dict())
+            self.assertGreater(report.checks["required_scene_elements"]["StudyTable"]["visible_px"], 200)
+
 
 if __name__ == "__main__":
     unittest.main()

@@ -47,6 +47,11 @@ MANDATORY_CRAFT_CHECKS: tuple[tuple[str, str], ...] = (
         "Every visible character's skin tone and facial expression match canonical identity and the shot beat; "
         "FAIL on unnatural skin tint discoloration or wrong facial expression for the beat.",
     ),
+    (
+        "pose_and_silhouette_fidelity",
+        "Head tilt, hand gestures, horn/cloak silhouettes, and figure placement match the Blender camera guide "
+        "rather than drifting silently during diffusion.",
+    ),
 )
 
 _VALID_HOOD_STATES = frozenset({"none", "lowered", "raised"})
@@ -61,6 +66,7 @@ _ALLOWED_SHOT_SPEC_KEYS = frozenset(
         "style_prefix",
         "style_lora",
         "scene_has_candle",
+        "required_scene_elements",
         "rear_head_azimuth_deg",
         "allow_negative_phrases",
         "allow_macro_triggers",
@@ -108,6 +114,7 @@ _ALLOWED_ACTOR_KEYS = frozenset(
 _ALLOWED_PROP_KEYS = frozenset(
     {
         "name",
+        "mode",
         "prompt",
         "character_lora_owner",
         "lora_scale",
@@ -124,7 +131,12 @@ _ALLOWED_PROP_KEYS = frozenset(
         "feather_px",
         "box_margin_px",
         "init_source",
+        "tint_strength",
+        "edge_blend_px",
     }
+)
+_ALLOWED_SCENE_ELEMENT_KEYS = frozenset(
+    {"name", "description", "mesh_pattern", "min_px", "max_dark_fraction"}
 )
 
 
@@ -161,9 +173,19 @@ class ShotActorSpec:
 
 
 @dataclass(frozen=True)
+class RequiredSceneElementSpec:
+    name: str
+    description: str = ""
+    mesh_pattern: str | None = None
+    min_px: int | None = None
+    max_dark_fraction: float | None = None
+
+
+@dataclass(frozen=True)
 class ShotPropSpec:
     name: str
-    prompt: str
+    prompt: str = ""
+    mode: ink_panel.PropMode = "generative"
     character_lora_owner: str | None = None
     lora_scale: float | None = None
     style_scale: float = 0.50
@@ -178,6 +200,8 @@ class ShotPropSpec:
     feather_px: float = 5.0
     box_margin_px: int | None = None
     init_source: ink_panel.PropInitSource = "composite"
+    tint_strength: float = 0.45
+    edge_blend_px: float = 1.0
 
 
 @dataclass(frozen=True)
@@ -188,6 +212,7 @@ class ShotSpec:
     style_prefix: str = prompt_builder.DEFAULT_E5_STYLE_PREFIX
     style_lora: dict[str, Any] | None = None
     scene_has_candle: bool = False
+    required_scene_elements: tuple[RequiredSceneElementSpec, ...] = ()
     rear_head_azimuth_deg: float = DEFAULT_REAR_HEAD_AZIMUTH_DEG
     allow_negative_phrases: bool = False
     allow_macro_triggers: bool = False
@@ -241,6 +266,7 @@ class _ParsedPacket:
     scene_setting: str | None
     scene_lighting: str | None
     scene_has_candle: bool | None
+    required_scene_elements: tuple[RequiredSceneElementSpec, ...] | None
     actors_meta: dict[str, Mapping[str, Any]] | None
     selected_traits: dict[str, Mapping[str, Any]] | None
     visible_cast: tuple[str, ...] | None
@@ -248,6 +274,69 @@ class _ParsedPacket:
     contact_references: dict[str, str] | None
     pose_axes: dict[str, Mapping[str, Any]] | None
     provenance: dict[str, Any]
+
+
+def _parse_required_scene_elements(
+    raw: Any,
+    label: str,
+) -> tuple[RequiredSceneElementSpec, ...]:
+    if raw is None:
+        return ()
+    if isinstance(raw, (str, bytes)) or not isinstance(raw, Sequence):
+        raise ValueError(f"{label} must be a list of strings or element objects")
+    out: list[RequiredSceneElementSpec] = []
+    seen: set[str] = set()
+    for idx, item in enumerate(raw):
+        el_label = f"{label}[{idx}]"
+        if isinstance(item, str):
+            name = _require_non_empty_str(item, el_label)
+            entry = RequiredSceneElementSpec(
+                name=name,
+                description=f"Required scene element {name!r} is clearly visible and faithful to the camera guide.",
+            )
+        elif isinstance(item, Mapping):
+            _reject_unknown_keys(item, _ALLOWED_SCENE_ELEMENT_KEYS, el_label)
+            name = _require_non_empty_str(item.get("name"), f"{el_label}.name")
+            desc = (
+                _optional_str(item.get("description"), f"{el_label}.description")
+                if item.get("description") is not None
+                else f"Required scene element {name!r} is clearly visible and faithful to the camera guide."
+            )
+            mesh_pattern = (
+                _require_non_empty_str(item.get("mesh_pattern"), f"{el_label}.mesh_pattern")
+                if item.get("mesh_pattern") is not None
+                else None
+            )
+            min_px = (
+                _require_non_bool_int(item["min_px"], f"{el_label}.min_px", minimum=1)
+                if item.get("min_px") is not None
+                else None
+            )
+            max_dark = (
+                _require_finite_float(
+                    item["max_dark_fraction"],
+                    f"{el_label}.max_dark_fraction",
+                    minimum=0.0,
+                    maximum=1.0,
+                )
+                if item.get("max_dark_fraction") is not None
+                else None
+            )
+            entry = RequiredSceneElementSpec(
+                name=name,
+                description=desc,
+                mesh_pattern=mesh_pattern,
+                min_px=min_px,
+                max_dark_fraction=max_dark,
+            )
+        else:
+            raise ValueError(f"{el_label} must be a string or object")
+        folded = entry.name.casefold()
+        if folded in seen:
+            raise ValueError(f"Duplicate required_scene_elements entry: {entry.name!r}")
+        seen.add(folded)
+        out.append(entry)
+    return tuple(out)
 
 
 def _require_mapping(value: Any, label: str) -> Mapping[str, Any]:
@@ -400,6 +489,13 @@ def _parse_packet(raw: Mapping[str, Any]) -> _ParsedPacket:
         if root.get("scene_has_candle") is not None
         else None
     )
+    required_scene_elements = (
+        _parse_required_scene_elements(
+            root.get("required_scene_elements"), "packet.required_scene_elements"
+        )
+        if root.get("required_scene_elements") is not None
+        else None
+    )
 
     actors_meta: dict[str, Mapping[str, Any]] | None = None
     if root.get("actors_meta") is not None:
@@ -540,6 +636,7 @@ def _parse_packet(raw: Mapping[str, Any]) -> _ParsedPacket:
         scene_setting=scene_setting,
         scene_lighting=scene_lighting,
         scene_has_candle=scene_has_candle,
+        required_scene_elements=required_scene_elements,
         actors_meta=actors_meta,
         selected_traits=selected_traits,
         visible_cast=visible_cast,
@@ -618,6 +715,15 @@ def _parse_shot_spec(
         scene_has_candle = packet.scene_has_candle
     else:
         scene_has_candle = False
+
+    if "required_scene_elements" in root and root.get("required_scene_elements") is not None:
+        required_scene_elements = _parse_required_scene_elements(
+            root.get("required_scene_elements"), "shot_spec.required_scene_elements"
+        )
+    elif packet is not None and packet.required_scene_elements is not None:
+        required_scene_elements = packet.required_scene_elements
+    else:
+        required_scene_elements = ()
 
     raw_rear_head = root.get("rear_head_azimuth_deg")
     rear_head_azimuth_deg = _require_finite_float(
@@ -853,6 +959,38 @@ def _parse_shot_spec(
         if folded in seen_props:
             raise ValueError(f"Duplicate prop in shot_spec.props: {name!r}")
         seen_props.add(folded)
+        mode = ink_panel.validate_prop_mode(item.get("mode", "generative"), f"{label}.mode")
+        if mode == "deterministic_overlay":
+            raw_prompt = item.get("prompt", "")
+            prompt = "" if raw_prompt is None else _optional_str(raw_prompt, f"{label}.prompt")
+            tint_strength = _require_finite_float(
+                item.get("tint_strength", 0.45),
+                f"{label}.tint_strength",
+                minimum=0.0,
+                maximum=1.0,
+            )
+            edge_blend_px = _require_finite_float(
+                item.get("edge_blend_px", 1.0),
+                f"{label}.edge_blend_px",
+                minimum=0.0,
+                maximum=4.0,
+            )
+            props.append(
+                ShotPropSpec(
+                    name=name,
+                    prompt=prompt,
+                    mode=mode,
+                    pad_px=(
+                        _require_non_bool_int(item["pad_px"], f"{label}.pad_px", minimum=0)
+                        if item.get("pad_px") is not None
+                        else None
+                    ),
+                    seed=_require_non_bool_int(item.get("seed", 17), f"{label}.seed", minimum=0),
+                    tint_strength=tint_strength,
+                    edge_blend_px=edge_blend_px,
+                )
+            )
+            continue
         prompt = _require_non_empty_str(item.get("prompt"), f"{label}.prompt")
         raw_owner = item.get("character_lora_owner")
         owner = (
@@ -961,6 +1099,7 @@ def _parse_shot_spec(
         style_prefix=style_prefix,
         style_lora=style_lora,
         scene_has_candle=scene_has_candle,
+        required_scene_elements=required_scene_elements,
         rear_head_azimuth_deg=rear_head_azimuth_deg,
         allow_negative_phrases=allow_negative_phrases,
         allow_macro_triggers=allow_macro_triggers,
@@ -1117,6 +1256,35 @@ def _build_invariants(
                 actor=None,
                 expected=True,
                 description=craft_desc,
+                critical=True,
+            )
+        )
+
+    for ctx in actor_contexts:
+        expr = ctx.spec.expression.strip()
+        if expr:
+            checks.append(
+                InvariantCheck(
+                    id=f"actor_expression:{ctx.spec.name}",
+                    category="expression",
+                    actor=ctx.spec.name,
+                    expected=expr,
+                    description=(
+                        f"{ctx.spec.name} facial expression strictly matches beat direction: {expr}. "
+                        "FAIL if the face wears the wrong emotion or a blank/divergent expression."
+                    ),
+                    critical=True,
+                )
+            )
+
+    for elem in shot.required_scene_elements:
+        checks.append(
+            InvariantCheck(
+                id=f"required_scene_geometry:{elem.name}",
+                category="scene_geometry",
+                actor=None,
+                expected=elem.mesh_pattern or elem.name,
+                description=elem.description,
                 critical=True,
             )
         )
@@ -1306,13 +1474,22 @@ def _build_invariants(
             )
 
     for prop_spec, prop_entry in zip(shot.props, prop_entries):
+        if prop_spec.mode == "deterministic_overlay":
+            desc = (
+                f"Deterministic 3D-rendered overlay prop {prop_spec.name}: "
+                f"{prop_spec.prompt or 'matches 3D asset geometry, attachment, occlusion, and comic-ink integration.'}"
+            )
+            expected = prop_spec.prompt or "matches_3d_overlay"
+        else:
+            desc = f"Refined Pass 3 prop {prop_spec.name}: {prop_entry['prompt']}"
+            expected = prop_entry["prompt"]
         checks.append(
             InvariantCheck(
                 id=f"prop_detail:{prop_spec.name}",
                 category="prop_detail",
                 actor=prop_spec.character_lora_owner,
-                expected=prop_entry["prompt"],
-                description=f"Refined Pass 3 prop {prop_spec.name}: {prop_entry['prompt']}",
+                expected=expected,
+                description=desc,
                 critical=True,
             )
         )
@@ -1362,6 +1539,12 @@ def compile_panel(
     passes_prop_bboxes: Mapping[str, Any] = (
         _require_mapping(raw_prop_bboxes, f"{manifest_path}.prop_bboxes")
         if raw_prop_bboxes is not None
+        else {}
+    )
+    raw_prop_overlays = passes_obj.get("prop_overlays")
+    passes_prop_overlays: Mapping[str, Any] = (
+        _require_mapping(raw_prop_overlays, f"{manifest_path}.prop_overlays")
+        if raw_prop_overlays is not None
         else {}
     )
 
@@ -1580,6 +1763,24 @@ def compile_panel(
 
     prop_entries: list[dict[str, Any]] = []
     for prop in shot.props:
+        if prop.mode == "deterministic_overlay":
+            if prop.name not in passes_prop_overlays:
+                raise ValueError(
+                    f"Prop {prop.name!r} uses mode='deterministic_overlay' but is missing from "
+                    f"passes.prop_overlays ({sorted(passes_prop_overlays.keys())})"
+                )
+            prop_entries.append(
+                {
+                    "name": prop.name,
+                    "mode": "deterministic_overlay",
+                    "prompt": prop.prompt,
+                    "seed": prop.seed,
+                    "pad_px": prop.pad_px if prop.pad_px is not None else 28,
+                    "tint_strength": prop.tint_strength,
+                    "edge_blend_px": prop.edge_blend_px,
+                }
+            )
+            continue
         if prop.name not in passes_prop_masks:
             raise ValueError(
                 f"Prop {prop.name!r} not found in passes.prop_masks ({sorted(passes_prop_masks.keys())})"
