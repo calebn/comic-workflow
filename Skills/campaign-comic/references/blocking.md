@@ -18,6 +18,8 @@ Set `status` to `pass` only after the checks below. Then [inspect the small char
 
 ## Stage and clear the scene
 
+Run the [page design check](page-design.md#record-and-use-the-choice) before scene planning.
+
 Resolve the [cast and visual references](identity.md#before-painting) before staging. Update the shot and all affected neighbors whenever a judge sends a panel back to blocking.
 
 Follow the [rigid geometry pass](geometry.md) for campaign-designated features. Inspect the projected layer and final drawing.

@@ -92,12 +92,16 @@ ARCHIVE_STORIES = {
 if ARCHIVE_STORIES.keys() - ARCHIVE:
     raise ValueError("Only archived editions can use a different story file")
 
-layout_migration = production.get("layout_review_migration", {})
-if not isinstance(layout_migration, dict) or any(
-    not isinstance(digest, str) or not re.fullmatch(r"[0-9a-f]{64}", digest)
-    for digest in layout_migration.values()
-):
-    raise ValueError("Layout review migration must map exact edition paths to frozen proof digests")
-LAYOUT_MIGRATION = {
-    local_path(issue, "Issues"): digest for issue, digest in layout_migration.items()
-}
+
+def migration_digests(name):
+    values = production.get(name, {})
+    if not isinstance(values, dict) or any(
+        not isinstance(digest, str) or not re.fullmatch(r"[0-9a-f]{64}", digest)
+        for digest in values.values()
+    ):
+        raise ValueError(f"{name} must map exact edition paths to frozen proof digests")
+    return {local_path(issue, "Issues"): digest for issue, digest in values.items()}
+
+
+LAYOUT_MIGRATION = migration_digests("layout_review_migration")
+DESIGN_MIGRATION = migration_digests("page_design_migration")

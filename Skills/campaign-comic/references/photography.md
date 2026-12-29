@@ -1,5 +1,7 @@
 # Director of Photography
 
+Join [page design](page-design.md) before choosing cameras. Check that the intended crop protects the first read and the reveal. Read the selected frame from `design` alongside the photography packet. Compare the guides and ink against that frame in the existing direction and continuity observations.
+
 Run the photography pass after the Director and Script Supervisor clear the posed sequence. Use the current Blender shots and approved set states. Give the illustrator a guide for source direction, cast shadows and depth, and have a separate reviewer compare the guide with the finished ink.
 
 ## Specify the lighting

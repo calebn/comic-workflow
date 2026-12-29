@@ -10,6 +10,8 @@ Follow the [rigid geometry pass](geometry.md) for campaign-designated features. 
 
 ## Review the page layout
 
+Compare actual ink, page turns and isolated panels with the [selected sequence](page-design.md#follow-the-decision-through-proof). Reopen changed decisions before accepting the proof.
+
 For each new or revised composition, review the page layout before final artwork and repeat the review on the assembled proof. Use ordinary panel arrangements with space for lettering and modest gutters as the default. Vary panel size and rhythm to serve the story. Use a nontraditional layout or substantial negative space only where a particular beat benefits from it.
 
 Record `Layout review.json` beside the edition's build inputs. Export the actual panel drawing operations from the compositor. Use the clean source images, indexed panel IDs, frame coordinates, actual fit and final page dimensions. Exclude paper, solid fills and blank backing layers. A flattened composite cannot establish where its original art was placed. Keep the separate artwork and drawing coordinates. See the [layout manifest format](../../../tools/README.md#page-layout-review).

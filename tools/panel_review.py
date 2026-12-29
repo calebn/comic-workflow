@@ -7,6 +7,7 @@ import appearance
 import repair_progress
 import identity
 import locations
+import page_design
 import proof_state
 import prop_review
 from series import review_rules
@@ -27,7 +28,7 @@ from scene_review import (
 ROLES = {
     "identity": "Compare each trait with the approved portrait first. Use the pose guide for camera and posture. Check for omitted actors and record observations.",
     "staging": "Script Supervisor. Compare the ink with the 3D shot, scene handoff, moves and both neighbors. Check camera, poses, anatomy, hands and props. Record an environment observation against the location card. Trace openings, sightlines, fixed landmarks, weather and light through the cut. Give a repair and retest for drift.",
-    "director": "Read the clean panel and neighbors silently first. Record first_read, rhythm, page_read on the 400px page and one performance observation per actor. Compare focus, framing, timing, eyelines, expressions and pose with the direction. Give a repair and retest for each missed beat.",
+    "director": "Read the clean panel and neighbors silently first. Record first_read, rhythm, page_read on the 400px page and one performance observation per actor. After the blind read, compare the selected page design with the ink, page turn and one-panel sequence. Compare focus, framing, timing, eyelines, expressions and pose with the direction. Give a repair and retest for each missed beat.",
     "story": "Read the action silently, then compare the script, speaker, dialogue, lettering and reading order.",
 }
 ROUTES = ("reblock", "inspect", "generate", "letter")
@@ -167,6 +168,8 @@ def snapshot(issue, key, rows, cache):
     context = {}
     if "sets" not in cache:
         cache["sets"] = {}
+        if (issue / page_design.MANIFEST).is_file():
+            cache["design"] = page_design.check(issue, rows)
         if issue.resolve() not in ARCHIVE:
             cards = {}
             for panel, (plan, beat) in scene_beats(issue).items():
@@ -184,6 +187,8 @@ def snapshot(issue, key, rows, cache):
         if page not in cache:
             cache[page] = proof_hash(issue, page)
         view = {"row": row, "proof": cache[page], "page": f"Pages/{int(page):02}.png"}
+        if other in cache.get("design", {}):
+            view["page_design"] = cache["design"][other]
         if row["shot_file"]:
             shot = local(issue, row["shot_file"])
             view["shot"] = sha(shot)

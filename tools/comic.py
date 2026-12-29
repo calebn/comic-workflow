@@ -11,6 +11,7 @@ import appearance
 import character_state
 import geometry
 import identity
+import page_design
 import panel_review
 import photography
 import proof_state
@@ -125,6 +126,7 @@ def main():
             "Start independent checks, prepare a verdict or record a passed panel",
         ),
         ("geometry", "Plan, render, overlay or verify rigid details"),
+        ("design", "Check page thumbnails and print the selected camera brief"),
         ("plan", "Create an editable scene plan from consecutive panel IDs"),
         ("direct", "Check and print the Director’s scene brief before blocking"),
         ("stage", "Render missing shots in Blender and assemble a board"),
@@ -166,6 +168,8 @@ def main():
             p.add_argument("--panel")
         if name in ("stage", "geometry"):
             p.add_argument("--python", default=sys.executable)
+        if name == "design":
+            p.add_argument("--inspect", action="store_true")
         if name == "plan":
             p.add_argument("panels", nargs="+")
         if name in ("ready", "rough"):
@@ -243,6 +247,9 @@ def main():
             records = geometry.overlay(path)
             return f"{len(records)} views in {path / 'Geometry/Review.html'}"
         return f"{geometry.verify(path, index(path), a.panel, True)} reviewed features"
+    if a.mode == "design":
+        script_review.require_script(path)
+        return json.dumps(page_design.check(path, index(path), inspect=a.inspect), indent=2)
     if a.mode == "plan":
         return plan(path, a.scene, a.panels)
     if a.mode == "direct":
