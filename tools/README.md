@@ -52,6 +52,12 @@ Keep these modules importable without Blender. Raise a descriptive `ValueError` 
 
 `rough` and `ready` read the current Blender hash, shot fingerprint, measured pose and projected trace. [Pose checks](pose_check.py) flag extreme bends and near intersections of selected limb and torso segments. They probe the set beneath each boot and compare shared actors in world coordinates. Contact tolerance is 6% of leg length and held-joint tolerance is 8%. These are adjustable screening heuristics in the code. Small gaps, twist, cloth, uneven ground, carried weight and intent require an alternate view and a visual read. No physics simulation or mesh collision proof is implied.
 
+## Page design before blocking
+
+Use the [private sequence record and design commands](../Skills/campaign-comic/references/page-design.md) after script approval. The selected boxes feed direction, photography and proof review. Keep the final layout manifest separate.
+
+For an existing signed edition only, `page_design_migration` binds its script approval to its frozen `layout_review_migration` entry. The digest is SHA-256 of the concatenated ASCII script version and legacy proof digest. Only verification may reuse that exact pair. Never add an exception for new work.
+
 ## Page layout review
 
 Use `Layout review.json` in a new or revised edition. The manifest describes drawn art on the final page, in proof pixels measured from the top left. Store one entry for each page. Page dimensions must match the proof image. Paths are relative to the manifest.

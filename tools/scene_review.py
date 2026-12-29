@@ -9,6 +9,7 @@ import subprocess
 from itertools import combinations
 
 import locations
+import page_design
 import script_review
 from series import MASTER, STYLE, staging_rules, run_model
 from positions import changes, declared_cast, require_models
@@ -78,6 +79,7 @@ def planned_cast(issue, row):
 def plan(issue, name, keys):
     require_script(issue)
     rows = index(issue)
+    page_design.check(issue, rows)
     sequence(rows, keys)
     panels = []
     for key in keys:
@@ -180,8 +182,9 @@ def callback_renders(issue, rows, links):
 
 def direct(issue, name, only=None):
     require_script(issue)
-    scene = load(scene_folder(issue, name) / "plan.json")
     rows = index(issue)
+    design = page_design.check(issue, rows, verify_existing=only is not None)
+    scene = load(scene_folder(issue, name) / "plan.json")
     sequence(rows, [beat["id"] for beat in scene["panels"]])
     check_fields(scene, ("intent",), f"{name} Director")
     lines = ["Director · " + scene["intent"]]
@@ -196,6 +199,11 @@ def direct(issue, name, only=None):
         row = rows[key]
         notes = direction(scene, beat, planned_cast(issue, row))
         lines.append(f"{key} · {row['scene_or_line']}")
+        if key in design:
+            frame = design[key]
+            lines.append(f"  Page {frame['page']} · {frame['box']} on {frame['size']}")
+            for field in ("shape", "intent", "purpose", "timing", "turn", "mobile", "lettering"):
+                lines.append(f"  {field.title()} · {frame[field]}")
         lines.append("  Blocking · " + beat["change"])
         for source, question in callbacks(rows, beat).items():
             lines.append(f"  Compare {source} · {question}")
@@ -327,9 +335,11 @@ def scene_beats(issue):
 
 
 def check_shot_direction(issue, path, shot):
+    rows = index(issue)
+    page_design.check(issue, rows)
     panels = [
         key
-        for key, row in index(issue).items()
+        for key, row in rows.items()
         if row["shot_file"] and local(issue, row["shot_file"]) == path.resolve()
     ]
     plans = scene_beats(issue)
@@ -366,7 +376,7 @@ def movement_log(issue, rows, stop=None):
     return dict(changes(movement_history(issue, rows, stop)))
 
 
-def gather(issue, folder, rows, moves=None):
+def gather(issue, folder, rows, moves=None, design=None):
     scene = load(folder / "plan.json")
     check_fields(scene, ("source", "landmarks", "entry", "exit"), folder.name)
     if not scene["references"]:
@@ -378,6 +388,10 @@ def gather(issue, folder, rows, moves=None):
         refs["script"] = require_script(issue)
     keys = [b["id"] for b in scene["panels"]]
     sequence(rows, keys)
+    if design is None:
+        design = page_design.check(issue, rows)
+    if design:
+        refs["page_design"] = [design[key]["digest"] for key in keys]
     if moves is None:
         moves = movement_log(issue, rows, keys[-1])
     frames = []
@@ -463,9 +477,10 @@ def gather(issue, folder, rows, moves=None):
 
 def stage(issue, name, python):
     require_script(issue)
+    rows = index(issue)
+    page_design.check(issue, rows)
     folder = scene_folder(issue, name)
     scene = load(folder / "plan.json")
-    rows = index(issue)
     sequence(rows, [b["id"] for b in scene["panels"]])
     for beat in scene["panels"]:
         callbacks(rows, beat)
@@ -571,7 +586,7 @@ def board(issue, name):
 
 
 def ready(issue, rows, only=None):
-    require_script(issue)
+    design = page_design.check(issue, rows, verify_existing=True)
     covered = {}
     moves = None if only else movement_log(issue, rows)
     for folder in sorted((issue / "Scenes").glob("*/plan.json")):
@@ -579,7 +594,7 @@ def ready(issue, rows, only=None):
         keys = [p["id"] for p in load(folder / "plan.json")["panels"]]
         if only and only not in keys:
             continue
-        frames, digest = gather(issue, folder, rows, moves)
+        frames, digest = gather(issue, folder, rows, moves, design)
         result = load(folder / "review.json")
         check_pass(
             result, fingerprint([digest, sha(folder / "board.jpg")]), BOARD, folder.name

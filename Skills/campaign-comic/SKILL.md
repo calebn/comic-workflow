@@ -11,6 +11,8 @@ Find the hydrated production workspace. Read the series direction document for a
 
 **Script approval is required.** For new or revised scripts follow [user sign-off](references/story.md#user-sign-off). Present the complete reading draft and stop. Discuss and repeat until the user explicitly approves the current revision. Verify the receipt before automated production. Never infer consent from an initial request, a reviewer or an earlier draft.
 
+After exact approval and before camera choices or blocking, require [page and sequence design](references/page-design.md). Compare important turns with blind readers and carry the selected geometry and intent through proof.
+
 After approval, use the [Production Designer](references/locations.md) for each place. Reuse a pinned Blender set across every view. Carry the location card and visible state through the Script Supervisor’s board and ink reviews.
 
 Before blocking, have the [Director](references/director.md) translate the approved script into one beat, focal path, composition, cut and acting cues per panel. Link [visual callbacks](references/director.md#visual-callbacks) to the earlier shots. Run `direct` and use that brief to pose the models. Require the Director’s board observations and carry the performance into the illustration prompt.

@@ -19,3 +19,7 @@ Replace these instructions with the pages you want the reader to see. Give each 
 ## Source notes
 
 Record sources, timing, continuity questions and unresolved interpretations here.
+
+## Page design
+
+After approval, keep the sequence decisions in the edition’s private `Page design.json`. Check the selected frames with the Director and DP before blocking. Reuse the same record at ink and proof.

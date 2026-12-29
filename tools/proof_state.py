@@ -3,6 +3,7 @@ import subprocess
 
 import character_state
 import identity
+import page_design
 import pose_review
 import prop_review
 from scene_review import (
@@ -18,6 +19,7 @@ from scene_review import (
 
 
 def briefs(issue, rows, keys):
+    design = page_design.check(issue, rows) if (issue / page_design.MANIFEST).is_file() else {}
     panels, _ = character_state.timeline(issue, rows)
     beats = scene_beats(issue)
     scenes = {
@@ -50,6 +52,8 @@ def briefs(issue, rows, keys):
             "handoff": board["handoff"],
             "identity": identity.source(profiles, refs),
         }
+        if key in design:
+            brief["page_design"] = design[key]
         check = pose_review.preflight(issue, rows, key, beats[key][1])
         if check:
             brief["pose_check"] = check

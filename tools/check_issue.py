@@ -8,6 +8,7 @@ from collections import Counter
 from pathlib import Path
 
 import layout_review
+import page_design
 from scene_review import ARCHIVE, ROOT, ready
 from series import LAYOUT_MIGRATION, MASTER, UNREVIEWED
 
@@ -87,6 +88,8 @@ def check(issue):
         or layout_review.legacy_digest(issue, rows) != LAYOUT_MIGRATION[issue.resolve()]
     ):
         raise ValueError(f"Missing required {layout_review.MANIFEST} for current issue proofs")
+    if layout.is_file() and issue.resolve() not in ARCHIVE:
+        page_design.check(issue, indexed, final=True)
     return f"{len(counts)} pages, {len(rows)} panels, {states['flat']} flat, {states['layered']} layered, {len(shots)} referenced shots"
 
 

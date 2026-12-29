@@ -1,5 +1,7 @@
 # Director
 
+Start from the [selected page design](page-design.md). Coordinate the frame bounds, focal path and lettering space with the DP before committing a camera.
+
 The Director decides how the approved story should play on the page. The Production Designer provides the physical set. The Script Supervisor checks that the proposed performance is possible and survives each cut. If a better composition changes a character’s mark, revisit both neighbors and the supervisor’s handoff. A change to the script goes back to [the user](story.md#user-sign-off).
 
 ## Before anyone poses the models
